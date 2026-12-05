@@ -283,11 +283,11 @@ impl Main {
         }
     }
 
-    /// Ticks every item the search and the filter show (Ctrl+A).
+    /// Ticks exactly the items the search and the filter show (Ctrl+A):
+    /// items ticked earlier under another filter are unticked, so that an
+    /// action never reaches items the user cannot see.
     pub(super) fn select_all_shown(&mut self) {
-        for i in self.visible_items() {
-            self.checked.insert(i.id.clone());
-        }
+        self.checked = self.visible_items().iter().map(|i| i.id.clone()).collect();
     }
 
     /// Ticks exactly the items for which `keep` is true.
@@ -1519,7 +1519,7 @@ mod tests {
     // ----------------------------------------------------------------------------------
 
     use super::super::app::Msg;
-    use super::super::ops::Snapshot;
+    use super::super::ops::{OpKind, Snapshot};
     use crate::engine::cleanup::SandboxGuard;
     use crate::engine::{Env, Vault};
     use std::path::{Path, PathBuf};
@@ -1782,6 +1782,12 @@ mod tests {
         assert_eq!(main.checked.len(), 4);
         main.select_where(|i| i.kind == crate::model::Kind::Folder);
         assert_eq!(main.checked.len(), 1);
+        // Ctrl+A under a search ticks exactly what is shown: the folder
+        // ticked before, now hidden by the search, is unticked.
+        main.search = "b.txt".into();
+        main.select_all_shown();
+        assert_eq!(main.checked, [ids[1].clone()].into_iter().collect());
+        main.search.clear();
 
         // "Change mode…" on a, b and c: to Read only.
         main.checked = ids[..3].iter().cloned().collect();
@@ -1862,6 +1868,73 @@ mod tests {
         assert!(main.snap.items.is_empty());
         assert_eq!(std::fs::read(work.join("Folder").join("in.txt")).unwrap(), b"in");
         assert_eq!(launched.lock().unwrap().len(), 2, "restoring opened nothing either");
+    }
+
+    /// Review of 1.3.0: "Open in File Explorer" that had to unlock first,
+    /// and whose unlock failed (or never started because another job was
+    /// running), must not stay behind and open File Explorer after a later,
+    /// ordinary unlock.
+    #[test]
+    fn a_failed_unlock_for_explorer_never_opens_it_on_a_later_unlock() {
+        let sandbox = SandboxGuard::new("buttons-reveal-stale");
+        let env = Env::sandbox(sandbox.path());
+        let work = sandbox.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let file = work.join("a.txt");
+        std::fs::write(&file, b"mine").unwrap();
+        let (mut sh, rx) = Shared::for_test(env.clone());
+        let (launcher, launched) = super::super::reveal::Launcher::fake();
+        sh.launcher = launcher;
+        let ctx = egui::Context::default();
+        let vault = Vault::create(env.clone(), PW).unwrap();
+        let mut main = Main::new(Snapshot::of(&vault), None);
+        *sh.core.lock_vault() = Some(vault);
+        sh.core
+            .ui_locked
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let plan = vec![(file.clone(), crate::engine::ProtectOptions::mode(Mode::Hide))];
+        main.start(&ctx, &mut sh, Op::Protect(plan, None));
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        let id = id_of(&main, "a.txt");
+        assert!(!file.exists());
+
+        // 1. The unlock "Open in File Explorer" asks for fails: another
+        //    program has saved a file under the same name meanwhile.
+        main.reveal_item(&ctx, &mut sh, &id);
+        std::fs::write(&file, b"somebody else's").unwrap();
+        confirm(&mut main, &mut sh, &ctx);
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert_ne!(main.state_of(&id), State::Open);
+        assert_eq!(std::fs::read(&file).unwrap(), b"somebody else's");
+        main.dialog = None;
+        std::fs::remove_file(&file).unwrap();
+
+        // 2. The confirmation comes while another job is still running.
+        main.reveal_item(&ctx, &mut sh, &id);
+        main.job = Some(super::super::main_view::Job {
+            kind: OpKind::Health,
+            progress: Default::default(),
+            started: std::time::Instant::now(),
+            cancel: None,
+            reveal: None,
+        });
+        confirm(&mut main, &mut sh, &ctx);
+        main.job = None;
+
+        // A plain "Unlock temporarily" later opens nothing.
+        main.start(&ctx, &mut sh, Op::OpenTemp(vec![id.clone()]));
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert_eq!(main.state_of(&id), State::Open);
+        assert!(
+            launched.lock().unwrap().is_empty(),
+            "File Explorer opened by an ordinary unlock"
+        );
+        assert!(main.pending_reveal.is_none());
+        main.start(&ctx, &mut sh, Op::Relock(vec![id.clone()]));
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        main.start(&ctx, &mut sh, Op::Release(vec![id.clone()]));
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
     }
 
     /// Every file below `dir` (folders that cannot be listed count as a file).

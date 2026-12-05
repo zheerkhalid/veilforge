@@ -621,3 +621,172 @@ fn the_summary_counts_what_will_happen() {
         Assessment::Switch
     );
 }
+
+// --------------------------------------------------------------------------------------
+// A crash at every step, for every pair of modes (review of 1.3.0)
+// --------------------------------------------------------------------------------------
+
+/// Crashes every change from `from` to every other variant, at every step,
+/// on a file or a folder. `crash_change_at` checks each outcome: the item is
+/// still in the list, protected in its old or its new mode, nothing is left
+/// over, and unlocking it restores everything exactly. The begin, plan, save
+/// and cleanup steps must be reached for every pair, and every step the two
+/// halves can take is reached by at least one pair.
+fn crash_every_pair_from(from: Variant, folder: bool) -> std::collections::HashSet<&'static str> {
+    let mut all = std::collections::HashSet::new();
+    for to in VARIANTS {
+        let same = from.mode == to.mode
+            && (from.mode != Mode::Ask || from.ask_hidden == to.ask_hidden);
+        if same {
+            continue;
+        }
+        let mut hits = Vec::new();
+        for step in CHANGE_STEPS {
+            if crash_change_at(step, from, to, folder) {
+                hits.push(*step);
+                all.insert(*step);
+            }
+        }
+        for s in ["change.begin", "change.plan", "change.save", "change.cleanup"] {
+            assert!(hits.contains(&s), "{from:?} -> {to:?} folder={folder} never reached {s}");
+        }
+        // The stand-in is removed first when leaving Ask and made last when
+        // entering it.
+        if from.mode == Mode::Ask {
+            assert!(hits.contains(&"change-out.standin"), "{from:?} -> {to:?}: {hits:?}");
+        }
+        if to.mode == Mode::Ask {
+            assert!(hits.contains(&"change-in.standin"), "{from:?} -> {to:?}: {hits:?}");
+        }
+        if folder && from.mode == Mode::Hide {
+            assert!(hits.contains(&"change-out.unscramble-part"), "{from:?} -> {to:?}: {hits:?}");
+        }
+        if folder && to.mode == Mode::Hide {
+            assert!(hits.contains(&"change-in.scramble-part"), "{from:?} -> {to:?}: {hits:?}");
+        }
+    }
+    all
+}
+
+macro_rules! crash_pairs {
+    ($($name:ident: $from:expr, $folder:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            crash_every_pair_from(VARIANTS[$from], $folder);
+        }
+    )*};
+}
+
+crash_pairs! {
+    crash_every_pair_from_hide_file: 0, false;
+    crash_every_pair_from_hide_folder: 0, true;
+    crash_every_pair_from_lock_file: 1, false;
+    crash_every_pair_from_lock_folder: 1, true;
+    crash_every_pair_from_ask_hidden_file: 2, false;
+    crash_every_pair_from_ask_hidden_folder: 2, true;
+    crash_every_pair_from_ask_locked_file: 3, false;
+    crash_every_pair_from_ask_locked_folder: 3, true;
+    crash_every_pair_from_read_only_file: 4, false;
+    crash_every_pair_from_read_only_folder: 4, true;
+    crash_every_pair_from_block_programs_file: 5, false;
+    crash_every_pair_from_block_programs_folder: 5, true;
+    crash_every_pair_from_invisible_file: 6, false;
+    crash_every_pair_from_invisible_folder: 6, true;
+}
+
+/// Review of 1.3.0: a hidden item comes back to its place for a moment. If
+/// another program takes that name right then (after the checks, before the
+/// move), the move must not replace the other file, and the item must stay
+/// hidden in its old mode: neither file is lost.
+#[test]
+fn a_name_taken_while_a_hidden_item_comes_back_loses_neither_file() {
+    for (to, folder) in [
+        (VARIANTS[1], false),
+        (VARIANTS[2], false),
+        (VARIANTS[4], true),
+        (VARIANTS[6], true),
+    ] {
+        let what = format!("{to:?} folder={folder}");
+        let (sb, env) = sandbox("change-race");
+        let work = sb.path().join("work");
+        let fx = if folder {
+            Fixture::tree(&work, "Raced folder")
+        } else {
+            Fixture::file(&work, "Raced.txt", b"the protected one")
+        };
+        let before = fx.snapshot();
+        let mut v = Vault::create(env.clone(), PW).unwrap();
+        let id = v.protect(&fx.root, &opts(Mode::Hide), &mut quiet()).unwrap();
+        let was = v.item(&id).unwrap().clone();
+        let root = fx.root.clone();
+        let mut taken = false;
+        let r = v.change_mode(&id, &change_to(to), OpenItems::Skip, &mut |p: Progress| {
+            if p.what == "Putting it back" && !taken {
+                std::fs::write(&root, b"somebody else's").unwrap();
+                taken = true;
+            }
+        });
+        assert!(taken, "{what}: the move was reached");
+        assert!(r.is_err(), "{what}: {r:?}");
+        assert_eq!(std::fs::read(&fx.root).unwrap(), b"somebody else's", "{what}");
+        assert_eq!(v.item(&id).unwrap(), &was, "{what}: old mode, unchanged");
+        assert!(!store::journal_exists(&env.data_dir), "{what}");
+        assert_hold_tidy(&env, &v, &what);
+        assert_eq!(v.import_recovery().unwrap(), 0, "{what}");
+        // Once the other file is moved away, everything comes back exactly.
+        std::fs::remove_file(&fx.root).unwrap();
+        assert_eq!(v.state(&id), State::Locked, "{what}");
+        v.release(&id, &mut quiet()).unwrap();
+        fx.assert_restored(&before);
+    }
+}
+
+/// Review of 1.3.0: a pattern whose matches cannot all be changed. The ones
+/// that can are changed; the others keep their old mode, stay in the list
+/// and protected, and nothing is left half done.
+#[test]
+fn a_pattern_change_where_some_matches_fail_keeps_those_protected() {
+    let (sb, env) = sandbox("change-rule-partial");
+    let letters = sb.path().join("work").join("Letters");
+    std::fs::create_dir_all(&letters).unwrap();
+    let a = Fixture::file(&letters, "a.docx", b"a");
+    let b = Fixture::file(&letters, "b.docx", b"b");
+    let (sa, sb_) = (a.snapshot(), b.snapshot());
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let rule = v
+        .add_rule(&letters, vec!["*.docx".into()], false, Mode::ReadOnly, "Letters")
+        .unwrap();
+    assert_eq!(v.rescan(&mut quiet()).len(), 2);
+    let sp = safety::Special::real(&env);
+    // A program has b.docx open: it cannot be hidden now.
+    let held = std::fs::File::open(&b.root).unwrap();
+    let results = v
+        .change_rule_mode_with(&sp, &rule, &ModeChange::to(Mode::Hide), OpenItems::Skip, None, &mut quiet())
+        .unwrap();
+    drop(held);
+    assert_eq!(results.len(), 2);
+    let by_name = |v: &Vault, n: &str| v.items().iter().find(|i| i.name == n).unwrap().clone();
+    let ia = by_name(&v, "a.docx");
+    let ib = by_name(&v, "b.docx");
+    assert_eq!(ia.mode, Mode::Hide);
+    assert_eq!(ib.mode, Mode::ReadOnly);
+    let failed: Vec<_> = results.iter().filter(|(_, r)| r.is_err()).collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].0, ib.id);
+    assert!(matches!(failed[0].1, Err(Error::InUse(_))));
+    assert_protected_as(&v, &ia, &a.root, "changed");
+    assert_protected_as(&v, &ib, &b.root, "kept");
+    assert_hold_tidy(&env, &v, "partial");
+    assert!(!store::journal_exists(&env.data_dir));
+    // Trying again once it is closed finishes the job.
+    let again = v
+        .change_rule_mode_with(&sp, &rule, &ModeChange::to(Mode::Hide), OpenItems::Skip, None, &mut quiet())
+        .unwrap();
+    assert!(again.iter().all(|(_, r)| r.is_ok()), "{again:?}");
+    assert!(v.items().iter().all(|i| i.mode == Mode::Hide));
+    let restored = v.remove_rule(&rule, true, &mut quiet());
+    assert!(restored.iter().all(|(_, r)| r.is_ok()), "{restored:?}");
+    a.assert_restored(&sa);
+    b.snapshot_after_own_read(&sb_);
+    b.assert_restored(&sb_);
+}

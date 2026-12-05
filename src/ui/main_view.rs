@@ -54,6 +54,9 @@ pub struct Job {
     pub started: Instant,
     /// For operations that can stop between items ("Stop after this item").
     pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The item "Open in File Explorer" asked this unlock for: opened when
+    /// this very job unlocked it, forgotten otherwise.
+    pub reveal: Option<String>,
 }
 
 pub struct Main {
@@ -151,6 +154,12 @@ impl Main {
 
     /// Starts an operation. In the demo it runs at once on the invented list.
     pub(super) fn start(&mut self, ctx: &egui::Context, sh: &mut Shared, op: Op) {
+        // "Open in File Explorer" belongs to this unlock only: it must never
+        // stay behind and fire after some later, ordinary unlock.
+        let reveal = self.pending_reveal.take().filter(|id| match &op {
+            Op::OpenTemp(ids) => ids.contains(id),
+            _ => false,
+        });
         if self.job.is_some() {
             sh.toast("VeilForge is still working on the last request.", true);
             return;
@@ -160,6 +169,7 @@ impl Main {
         if let Some(demo) = &mut self.demo {
             let outcome = demo.run(op);
             let snapshot = demo.snapshot();
+            self.pending_reveal = reveal;
             self.finished(ctx, sh, outcome, Some(snapshot));
             return;
         }
@@ -173,6 +183,7 @@ impl Main {
             progress: progress.clone(),
             started: Instant::now(),
             cancel,
+            reveal,
         });
         let core = sh.core.clone();
         sh.spawn(ctx, move || {
@@ -196,7 +207,7 @@ impl Main {
     pub(super) fn message(&mut self, ctx: &egui::Context, sh: &mut Shared, msg: Msg) {
         match msg {
             Msg::Done(outcome, snapshot) => {
-                self.job = None;
+                self.pending_reveal = self.job.take().and_then(|j| j.reveal);
                 self.finished(ctx, sh, *outcome, snapshot);
             }
             Msg::Snapshot(snapshot) => {
@@ -274,6 +285,9 @@ impl Main {
         outcome: Outcome,
         snapshot: Option<Snapshot>,
     ) {
+        // Taken whatever happens: an unlock that failed must not leave it
+        // behind for the next one.
+        let reveal = self.pending_reveal.take();
         if let Some(snapshot) = snapshot {
             self.set_snapshot(snapshot);
         }
@@ -357,7 +371,9 @@ impl Main {
                 // Unlocking never opens File Explorer by itself (1.3): only
                 // "Open in File Explorer" does, which may have unlocked first.
                 if kind == OpKind::OpenTemp {
-                    self.reveal_pending(sh);
+                    if let Some(id) = reveal {
+                        self.reveal_unlocked(sh, &id);
+                    }
                 }
                 if kind == OpKind::Repair && outcome.lines.len() == 1 {
                     let text = outcome.lines[0]
@@ -406,15 +422,12 @@ impl Main {
     }
 
     /// After an unlock that "Open in File Explorer" asked for: open it.
-    fn reveal_pending(&mut self, sh: &mut Shared) {
-        let Some(id) = self.pending_reveal.take() else {
-            return;
-        };
-        let Some(item) = self.snap.item(&id).cloned() else {
+    fn reveal_unlocked(&mut self, sh: &mut Shared, id: &str) {
+        let Some(item) = self.snap.item(id).cloned() else {
             return;
         };
         if let super::reveal::Reveal::Open { path, folder } =
-            super::reveal::decide(&item, self.state_of(&id))
+            super::reveal::decide(&item, self.state_of(id))
         {
             if sh.demo || sh.shot {
                 sh.toast("Demo: File Explorer is not opened.", false);

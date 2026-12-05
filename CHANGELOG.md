@@ -3,6 +3,16 @@
 What changed in each version of VeilForge, in plain words.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-12-06
+
+Everything protected with earlier versions stays protected and opens as before.
+
+### Fixed
+
+- **An ordinary unlock could open File Explorer.** When "Open in File Explorer" had to unlock a locked item first and that unlock did not work (for example because something else had taken the item's name at its place), or could not start because VeilForge was still busy, the request stayed behind. The next successful "Unlock temporarily" then opened File Explorer by itself. The request now belongs to that one unlock only and is forgotten when it does not work.
+- **Ctrl+A now selects exactly the items that are shown.** Items ticked earlier under another filter or search stayed ticked, so a following "Change mode…" or "Unlock permanently" also reached items that were not on the screen.
+- More tests for changing modes: a crash at every step for every pair of modes on files and folders, a name taken at the very moment a hidden item comes back to its place (neither file is lost), and a pattern whose matches cannot all be changed.
+
 ## [1.3.0] - 2026-12-05
 
 Everything protected with earlier versions stays protected and opens as before. Nothing has to be unlocked before updating.
@@ -112,6 +122,7 @@ First release.
 - Tray icon, a hotkey that opens the window, optional right-click entries in File Explorer, an emergency sheet to print.
 - Installer (which restores everything before uninstalling) and a portable ZIP.
 
+[1.3.1]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.3.1
 [1.3.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.3.0
 [1.2.1]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.2.1
 [1.2.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.2.0

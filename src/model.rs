@@ -214,6 +214,15 @@ pub struct ChildAcl {
 pub struct ChildAttributes {
     pub path: String,
     pub attributes: u32,
+    /// Last-write time when recorded (1.2.1; 0 in older maps). In the modes
+    /// that leave an item usable, a child written to since keeps its new
+    /// "archive" mark when it is unlocked.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modified: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What the engine remembers about an item beyond the fields the window shows.

@@ -591,6 +591,13 @@ pub fn run(vault: &mut Vault, op: Op, progress: &mut dyn FnMut(Progress)) -> Out
             match result {
                 Ok(done) => {
                     out.count = done.items + done.rules;
+                    for (name, why) in done.conflicts {
+                        out.lines.push(Line {
+                            name,
+                            result: Err(Error::Refused(why)),
+                            path: None,
+                        });
+                    }
                     out.health = Some(vault.health());
                 }
                 Err(e) => out.fatal = Some(e),

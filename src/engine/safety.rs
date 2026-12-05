@@ -116,12 +116,12 @@ fn norm_p(path: &Path) -> String {
 }
 
 /// `a` is `b` or lies somewhere below it (both normalised).
-fn within(a: &str, b: &str) -> bool {
+pub fn within(a: &str, b: &str) -> bool {
     a == b || (a.len() > b.len() && a.starts_with(b) && a.as_bytes()[b.len()] == b'\\')
 }
 
 /// The two paths are the same, or one contains the other.
-fn overlaps(a: &str, b: &str) -> bool {
+pub fn overlaps(a: &str, b: &str) -> bool {
     within(a, b) || within(b, a)
 }
 
@@ -291,7 +291,7 @@ const ATTR_PINNED_OR_UNPINNED: u32 = 0x0018_0000;
 
 /// Heuristic: attributes that only cloud sync providers set, or the cloud
 /// files reparse tag.
-fn looks_cloud_synced(path: &Path, attrs: u32) -> bool {
+pub fn looks_cloud_synced(path: &Path, attrs: u32) -> bool {
     if attrs
         & (win::ATTR_RECALL_ON_DATA_ACCESS
             | win::ATTR_RECALL_ON_OPEN

@@ -162,6 +162,12 @@ impl ProtectDlg {
         }
     }
 
+    /// A folder too large for "scramble names" to start ticked.
+    fn has_huge_folder(&self) -> bool {
+        self.allowed()
+            .any(|p| p.kind == Kind::Folder && !p.scramble_default)
+    }
+
     fn scramble_shown(&self) -> bool {
         self.scramble.unwrap_or_else(|| {
             let mut folders = self.allowed().filter(|p| p.kind == Kind::Folder).peekable();
@@ -488,6 +494,21 @@ impl ProtectDlg {
             );
             if self.allowed().any(|p| p.kind == Kind::Folder) {
                 widgets::checkbox(ui, &mut self.deep, "Also make everything inside folders invisible");
+                if self.deep && self.has_huge_folder() {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(26.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "One of these folders is very large: every entry inside is marked now and unmarked again when it is unlocked, which takes a while.",
+                                )
+                                .size(12.5)
+                                .color(p.muted),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
             }
         }
         ui.add_space(2.0);
@@ -511,9 +532,7 @@ impl ProtectDlg {
             {
                 self.scramble = Some(scramble);
             }
-            let huge = self
-                .allowed()
-                .any(|p| p.kind == Kind::Folder && !p.scramble_default);
+            let huge = self.has_huge_folder();
             let mut text = String::from(
                 "Without this, the names of files inside a hidden folder can still be read by tools that read the disk index directly.",
             );

@@ -208,6 +208,20 @@ pub struct Precheck {
 /// What "Invisible" adds to an item's attributes.
 pub const INVISIBLE_ATTRS: u32 = win::ATTR_HIDDEN | win::ATTR_SYSTEM | win::ATTR_NOT_INDEXED;
 
+/// Modes in which the item stays usable (its content can change while it is
+/// protected). Unlocking such an item never takes back what was changed.
+fn stays_usable(mode: Mode) -> bool {
+    matches!(mode, Mode::NoRun | Mode::Invisible)
+}
+
+/// The attribute bits a usable mode sets (and takes off again).
+fn touched_attributes(mode: Mode) -> u32 {
+    match mode {
+        Mode::Invisible => INVISIBLE_ATTRS,
+        _ => 0,
+    }
+}
+
 /// Folders with at most this many entries get scrambling by default.
 pub const SCRAMBLE_DEFAULT_MAX_FILES: u64 = 20_000;
 /// Trees with more entries than this get a "very large" warning.
@@ -1568,17 +1582,37 @@ impl Vault {
     }
 
     fn restore_attributes(&self, it: &Item, orig: &Path) -> Result<()> {
+        // In a mode that leaves the item usable, something written to while
+        // it was protected keeps its "archive" mark (backup programs rely on
+        // it): only the bits the mode itself added go back. Everything else
+        // gets exactly the bits it had (changing permissions switches
+        // "archive" on, which is taken back here).
+        let usable = stays_usable(it.mode);
+        let ours = touched_attributes(it.mode);
+        let want = |p: &Path, recorded: u32, modified: u64, now: u32| -> u32 {
+            let edited = usable
+                && modified != 0
+                && win::stat(p).map(|st| st.modified != modified).unwrap_or(false);
+            if edited {
+                (now & !ours) | (recorded & ours)
+            } else {
+                recorded
+            }
+        };
         for c in it.extra.marks.iter().chain(&it.extra.child_attributes) {
             let p = orig.join(&c.path);
             if let Ok(now) = win::attributes(&p) {
-                if (now ^ c.attributes) & win::ATTR_SETTABLE != 0 {
-                    let _ = win::set_attributes(&p, c.attributes);
+                let w = want(&p, c.attributes, c.modified, now);
+                if (now ^ w) & win::ATTR_SETTABLE != 0 {
+                    let _ = win::set_attributes(&p, w);
                 }
             }
         }
-        win::set_attributes(orig, it.saved.attributes).map_err(|e| acl::acl_error(orig, e))?;
+        let now = win::attributes(orig).map_err(|e| acl::acl_error(orig, e))?;
+        let w = want(orig, it.saved.attributes, it.saved.modified, now);
+        win::set_attributes(orig, w).map_err(|e| acl::acl_error(orig, e))?;
         let now = win::attributes(orig).unwrap_or(0);
-        if (now ^ it.saved.attributes) & win::ATTR_SETTABLE != 0 {
+        if (now ^ w) & win::ATTR_SETTABLE != 0 {
             return Err(Error::Io(format!(
                 "The attributes of \"{}\" could not be restored.",
                 it.name
@@ -1589,12 +1623,25 @@ impl Vault {
 
     /// Timestamps last: renames and listings touch them.
     fn restore_times(&self, it: &Item, orig: &Path) -> Result<()> {
+        // In a mode that leaves the item usable, something that was changed
+        // while protected keeps its new dates: putting the old "modified"
+        // date back would hide the change from backup and sync programs.
+        let usable = stays_usable(it.mode);
+        let changed = |p: &Path, modified: u64| {
+            usable && win::stat(p).map(|st| st.modified != modified).unwrap_or(false)
+        };
         // Deepest folders first: reaching a child through its parent counts
         // as an access to the parent.
         for d in it.extra.dir_times.iter().rev() {
-            let _ = win::set_times(&orig.join(&d.path), d.created, d.accessed, d.modified);
+            let p = orig.join(&d.path);
+            if !changed(&p, d.modified) {
+                let _ = win::set_times(&p, d.created, d.accessed, d.modified);
+            }
         }
         let s = &it.saved;
+        if changed(orig, s.modified) {
+            return Ok(());
+        }
         win::set_times(orig, s.created, s.accessed, s.modified)
             .map_err(|e| io_text("The dates of the item could not be restored", e))?;
         let st = win::stat(orig).map_err(|e| io_text("The item cannot be read", e))?;

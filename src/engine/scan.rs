@@ -103,6 +103,7 @@ pub fn scan(root: &Path, opts: &mut ScanOptions, out: &mut Scan) -> Result<()> {
                 out.marks.push(ChildAttributes {
                     path: rel.clone(),
                     attributes: e.stat.attributes,
+                    modified: e.stat.modified,
                 });
             }
             if opts.acl {
@@ -130,6 +131,7 @@ pub fn scan(root: &Path, opts: &mut ScanOptions, out: &mut Scan) -> Result<()> {
                     out.attributes.push(ChildAttributes {
                         path: rel.clone(),
                         attributes: e.stat.attributes,
+                        modified: e.stat.modified,
                     });
                 }
                 if opts.probe && win::in_use(&path) {

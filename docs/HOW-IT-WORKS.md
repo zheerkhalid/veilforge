@@ -77,7 +77,11 @@ programs need to keep using.
 
 Unlocking any of these modes puts back the recorded permissions and attribute
 bits of the item and of everything inside, and the dates. A file that was
-added inside while it was protected loses the inherited entry again.
+added inside while it was protected loses the inherited entry again. With
+Block programs and Invisible the item can be changed while it is protected;
+whatever was written to then keeps its new "modified" date and its "archive"
+mark, so that backup and sync programs still see the change. Only what the
+mode itself added is taken off again.
 
 ## Patterns
 
@@ -89,7 +93,9 @@ and restored like any other. VeilForge looks for new matches each time it is
 unlocked, when you choose "Look again now", and with
 `VeilForge.exe --rescan`. It does not watch the folder while it is locked: a
 file that appears in between is protected at the next look, not the moment it
-appears. Unlocking one matched item for good keeps it out of later looks.
+appears. Unlocking one matched item for good keeps it out of later looks. A match
+inside a folder that is already protected (also one that is open for now)
+is left to that folder.
 "Ask on open" cannot be used for patterns (it would leave a shortcut per file).
 
 ## Clearing traces
@@ -113,7 +119,10 @@ like, the settings) to one file, sealed with the master password the same way
 as the map. It is a backup of VeilForge's own records, not of your files.
 "Import" adds the entries of such a file that the list does not have yet;
 nothing on the disk is changed, and the health check then shows which of them
-are really on this PC.
+are really on this PC. An entry for a place that the list already protects
+under another entry (the same path, a folder around it or something inside
+it, for example from an older export) is left out and named, because
+unlocking it would put its old permissions over the current protection.
 
 ## The command line
 
@@ -124,8 +133,10 @@ script: `--protect <path> [--mode hide|lock|ask|read-only|no-run|invisible]`,
 `--import <file>` (see `VeilForge.exe --help`). The master password is never an
 argument, because other programs can read a process's arguments: it is asked
 for in the small password window, or read from the first line of standard
-input with `--password-stdin`. Wrong passwords there are noted in the
-wrong-password log like everywhere else.
+input with `--password-stdin` (when standard input is a console rather than a
+pipe, the password window is used instead, so that the password is never shown
+on the screen). Wrong passwords there are noted in the wrong-password log like
+everywhere else, and get the same growing pause as in the windows.
 
 ## Safe Mode
 

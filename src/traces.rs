@@ -155,6 +155,22 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
+/// Whether UTF-16LE `hay` holds the path `needle` as a whole path: what
+/// follows must end it (end of text) or go inside it (a backslash).
+/// `C:\Docs\a` must not match `C:\Docs\abc.txt`. `hay` is read at even offsets.
+fn contains_path(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return false;
+    }
+    (0..=hay.len() - needle.len()).step_by(2).any(|i| {
+        hay[i..i + needle.len()] == *needle
+            && match hay.get(i + needle.len()..i + needle.len() + 2) {
+                None => true,
+                Some(next) => next == [0, 0] || next == [b'\\', 0],
+            }
+    })
+}
+
 /// Every entry in `places` that mentions one of `targets` (full original paths).
 pub fn find(places: &Places, targets: &[String], jump_lists: bool) -> Vec<Trace> {
     let mut out = Vec::new();
@@ -283,7 +299,7 @@ pub fn find(places: &Places, targets: &[String], jump_lists: bool) -> Vec<Trace>
                 };
                 if needles
                     .iter()
-                    .any(|n| contains(&lower, n) || contains(&odd, n))
+                    .any(|n| contains_path(&lower, n) || contains_path(&odd, n))
                 {
                     out.push(Trace {
                         kind: Kind::JumpList,
@@ -451,6 +467,20 @@ mod tests {
             .chain(std::iter::once(0))
             .flat_map(|c| c.to_le_bytes())
             .collect()
+    }
+
+    #[test]
+    fn jump_list_paths_match_whole_paths_only() {
+        let needle = utf16_lower(&norm(r"C:\Docs\a"));
+        let data = |text: &str| lower_utf16_bytes(&utf16z(text));
+        assert!(contains_path(&data(r"C:\Docs\A"), &needle));
+        assert!(contains_path(&data(r"c:\docs\a\inside.txt"), &needle));
+        assert!(!contains_path(&data(r"C:\Docs\abc.txt"), &needle));
+        assert!(!contains_path(&data(r"C:\Docs\a.txt"), &needle));
+        // At the very end of the data, without a closing zero.
+        let mut open = data(r"C:\Docs\a");
+        open.truncate(open.len() - 2);
+        assert!(contains_path(&open, &needle));
     }
 
     #[test]

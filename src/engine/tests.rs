@@ -2474,3 +2474,121 @@ fn items_written_without_the_new_fields_still_work() {
     v.release(&id, &mut quiet()).unwrap();
     fx.assert_restored(&before);
 }
+
+/// "Block programs" and "Invisible" leave the item usable, so it can be
+/// edited while protected. Unlocking must not take those edits back: the
+/// new "modified" date and the "archive" mark stay (backup and sync
+/// programs rely on them), and only what the mode itself added goes.
+#[test]
+fn usable_modes_keep_changes_made_while_protected() {
+    let (sb, env) = sandbox("usable");
+    let work = sb.path().join("work");
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+
+    // A file under "Block programs", edited while protected.
+    let file = Fixture::file(&work, "notes.txt", b"old");
+    win::set_attributes(&file.root, win::ATTR_NORMAL).unwrap();
+    let id = v.protect(&file.root, &opts(Mode::NoRun), &mut quiet()).unwrap();
+    std::fs::write(&file.root, b"new content").unwrap();
+    let edited = win::stat(&file.root).unwrap();
+    assert_ne!(edited.modified, old_time(3));
+    assert_ne!(edited.attributes & win::ATTR_ARCHIVE, 0);
+    v.release(&id, &mut quiet()).unwrap();
+    let after = win::stat(&file.root).unwrap();
+    assert_eq!(std::fs::read(&file.root).unwrap(), b"new content");
+    assert_eq!(after.modified, edited.modified, "the edit keeps its date");
+    assert_ne!(after.attributes & win::ATTR_ARCHIVE, 0, "archive stays for backups");
+
+    // An invisible folder: one file edited, one left alone.
+    let fx = Fixture::tree(&work, "Visible again");
+    for rel in ["a.txt", r"sub\a.txt"] {
+        win::set_attributes(&fx.path(rel), win::ATTR_NORMAL).unwrap();
+    }
+    let before = fx.snapshot();
+    let id = v.protect(&fx.root, &opts(Mode::Invisible), &mut quiet()).unwrap();
+    std::fs::write(fx.path("a.txt"), b"edited").unwrap();
+    let edited = win::stat(&fx.path("a.txt")).unwrap();
+    assert_eq!(edited.attributes & INVISIBLE_ATTRS, INVISIBLE_ATTRS);
+    v.release(&id, &mut quiet()).unwrap();
+    let a = win::stat(&fx.path("a.txt")).unwrap();
+    assert_eq!(std::fs::read(fx.path("a.txt")).unwrap(), b"edited");
+    assert_eq!(a.attributes & INVISIBLE_ATTRS, 0, "visible again");
+    assert_ne!(a.attributes & win::ATTR_ARCHIVE, 0, "archive stays for backups");
+    assert_eq!(a.modified, edited.modified);
+    // Everything that was not edited is back exactly, hidden + read-only file included.
+    let now = fx.snapshot();
+    for (rel, was) in &before {
+        if rel != "a.txt" && !rel.is_empty() {
+            assert_eq!(&now[rel], was, "metadata of {rel:?}");
+        }
+    }
+    assert_eq!(now[""].attributes, before[""].attributes);
+}
+
+/// An old export must not bring back a second entry for a place the list
+/// protects now: unlocking that stale entry would put its recorded
+/// permissions over the current protection (or the other way round).
+#[test]
+fn import_leaves_out_entries_for_places_already_protected() {
+    let (sb, env) = sandbox("importclash");
+    let work = sb.path().join("work");
+    let file = Fixture::file(&work, "Contract.txt", b"terms");
+    let folder = Fixture::tree(&work, "Projects");
+    let before = (file.snapshot(), folder.snapshot());
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let old = v.protect(&file.root, &opts(Mode::Lock), &mut quiet()).unwrap();
+    let exp = export::read(&v.export_list(PW, None).unwrap(), PW).unwrap();
+    // Since the export: the file was unlocked and protected again (new entry),
+    // and something inside the folder is protected now.
+    v.release(&old, &mut quiet()).unwrap();
+    let now = v.protect(&file.root, &opts(Mode::ReadOnly), &mut quiet()).unwrap();
+    let inner = v.protect(&folder.path("sub"), &opts(Mode::Lock), &mut quiet()).unwrap();
+    let mut stale = exp.clone();
+    let mut around = stale.items[0].clone();
+    around.id = "00000000000000aa".into();
+    around.name = "Projects".into();
+    around.original = folder.root.to_string_lossy().into_owned();
+    stale.items.push(around);
+    let done = v.import_list(&stale).unwrap();
+    assert_eq!((done.items, done.known), (0, 0), "{done:?}");
+    assert_eq!(done.conflicts.len(), 2, "{done:?}");
+    assert_eq!(v.items().len(), 2);
+    assert!(v.item(&old).is_none());
+    // The current protections are untouched and restore exactly.
+    assert_eq!(v.state(&now), State::Locked);
+    v.release(&now, &mut quiet()).unwrap();
+    v.release(&inner, &mut quiet()).unwrap();
+    // Reaching "sub" moved the last-access time of the folder around it (not
+    // part of any item); put that back before comparing.
+    let root = &before.1[""];
+    win::set_times(&folder.root, root.created, root.accessed, root.modified).unwrap();
+    file.assert_restored(&before.0);
+    folder.assert_restored(&before.1);
+}
+
+/// A match inside a folder the list already protects (here one that is open
+/// for now, so its files can be seen) is protected with that folder: a
+/// rescan leaves it alone instead of failing on it every time.
+#[test]
+fn rescan_leaves_matches_inside_protected_items_alone() {
+    let (sb, env) = sandbox("patternsnested");
+    let docs = sb.path().join("work").join("Docs");
+    let inner = docs.join("Private");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("inside.docx"), b"in").unwrap();
+    std::fs::write(docs.join("outside.docx"), b"out").unwrap();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let folder = v.protect(&inner, &opts(Mode::Hide), &mut quiet()).unwrap();
+    v.open_temporarily(&folder, &mut quiet()).unwrap();
+    v.add_rule(&docs, vec!["*.docx".into()], true, Mode::Lock, "")
+        .unwrap();
+    let done = v.rescan(&mut quiet());
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert!(done[0].1.is_ok() && done[0].0.ends_with("outside.docx"));
+    assert!(v.rescan(&mut quiet()).is_empty());
+    for (_, r) in v.release_all(&mut quiet()) {
+        r.unwrap();
+    }
+    assert_eq!(std::fs::read(inner.join("inside.docx")).unwrap(), b"in");
+    assert_eq!(std::fs::read(docs.join("outside.docx")).unwrap(), b"out");
+}

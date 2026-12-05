@@ -113,6 +113,24 @@ pub fn find(folder: &Path, patterns: &[String], subfolders: bool) -> Result<Foun
     Ok(found)
 }
 
+/// Why a rule may not hide what it finds in `folder`: in a cloud-synced
+/// folder every new match would be moved away at the next look, without
+/// anybody seeing a warning, and the sync program would take that for a
+/// delete (and may delete it from the cloud and the user's other devices).
+pub fn cloud_refusal(sp: &safety::Special, folder: &Path, mode: Mode) -> Option<String> {
+    if mode != Mode::Hide {
+        return None;
+    }
+    let cloud = safety::in_cloud_folder(sp, &folder.to_string_lossy())
+        || win::attributes(folder)
+            .map(|a| safety::looks_cloud_synced(folder, a))
+            .unwrap_or(false);
+    cloud.then(|| {
+        "This folder is synced to the cloud. Hiding what a pattern finds there would look like a delete to the sync program, every time a new file matches. Choose Lock or Read only for this folder."
+            .to_string()
+    })
+}
+
 fn is_standin(path: &Path) -> bool {
     path.extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
@@ -171,6 +189,9 @@ impl Vault {
         );
         if pre.verdict == Verdict::Refuse {
             return Err(Error::Refused(pre.refusal.unwrap_or_default()));
+        }
+        if let Some(why) = cloud_refusal(&safety::Special::real(&self.env), &folder, mode) {
+            return Err(Error::Refused(why));
         }
         let _lock = self.enter()?;
         let text = folder.to_string_lossy().into_owned();
@@ -237,9 +258,16 @@ impl Vault {
         Ok(found)
     }
 
+    /// Not in the list yet, not unlocked for good, and not inside an item
+    /// the list already protects (an item that is open for now, for
+    /// example): that one is protected with its folder, and would only be
+    /// refused again at every look.
     fn is_new_match(&self, rule: &Rule, path: &Path) -> bool {
         let key = safety::norm(&path.to_string_lossy());
-        !self.items.iter().any(|i| safety::norm(&i.original) == key)
+        !self
+            .items
+            .iter()
+            .any(|i| safety::within(&key, &safety::norm(&i.original)))
             && !rule.skip.iter().any(|s| safety::norm(s) == key)
     }
 
@@ -249,7 +277,16 @@ impl Vault {
         let _ = self.refresh();
         let rules = self.rules.clone();
         let mut out = Vec::new();
+        let special = safety::Special::real(&self.env);
         for rule in rules {
+            // A rule made with 1.2.0 may hide in a cloud-synced folder: say
+            // so once per look and leave the new matches alone.
+            if let Some(why) = cloud_refusal(&special, Path::new(&rule.folder), rule.mode) {
+                if !self.rule_preview(&rule).map(|f| f.paths.is_empty()).unwrap_or(true) {
+                    out.push((PathBuf::from(&rule.folder), Err(Error::Refused(why))));
+                }
+                continue;
+            }
             let found = match self.rule_preview(&rule) {
                 Ok(f) => f,
                 // The folder is gone or unreadable right now: nothing to do.
@@ -297,6 +334,24 @@ mod tests {
         assert!(!wildcard("a*b*c", "aXXbYY"));
         assert!(wildcard("بەڵگە*", "بەڵگەنامە.txt"));
         assert!(wildcard("**.txt", ".txt"));
+    }
+
+    #[test]
+    fn rules_never_hide_in_cloud_synced_folders() {
+        let dir = crate::util::unique_temp_dir("cloudrule");
+        let synced = dir.join("OneDrive");
+        std::fs::create_dir_all(synced.join("Letters")).unwrap();
+        let sp = safety::Special {
+            cloud: vec![synced.clone()],
+            ..Default::default()
+        };
+        let letters = synced.join("Letters");
+        assert!(cloud_refusal(&sp, &letters, Mode::Hide).is_some());
+        for mode in [Mode::Lock, Mode::ReadOnly, Mode::NoRun, Mode::Invisible] {
+            assert!(cloud_refusal(&sp, &letters, mode).is_none(), "{mode:?}");
+        }
+        assert!(cloud_refusal(&sp, &dir, Mode::Hide).is_none(), "not synced");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

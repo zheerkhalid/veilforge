@@ -166,6 +166,15 @@ fn out(text: &str) {
     let _ = o.flush();
 }
 
+/// The first line of `input` without its line break; `None` when nothing
+/// (or an empty line) came in.
+fn password_line(input: &mut dyn std::io::BufRead) -> Option<zeroize::Zeroizing<String>> {
+    let mut line = zeroize::Zeroizing::new(String::new());
+    input.read_line(&mut line).ok()?;
+    let password = zeroize::Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_string());
+    (!password.is_empty()).then_some(password)
+}
+
 /// Reads the master password: one line of standard input, or the window.
 fn open_vault(
     env: &Env,
@@ -174,15 +183,27 @@ fn open_vault(
     text: &str,
     icon: egui::IconData,
 ) -> Result<(Vault, zeroize::Zeroizing<String>), i32> {
+    use std::io::IsTerminal;
+    // Typed into a console, the password would be shown on the screen (and
+    // kept in its scroll-back): use the password window instead.
+    let stdin = stdin && !std::io::stdin().is_terminal();
     if stdin {
-        let mut line = zeroize::Zeroizing::new(String::new());
-        if std::io::stdin().read_line(&mut line).is_err() {
-            out("The master password could not be read from standard input.");
+        let Some(password) = password_line(&mut std::io::stdin().lock()) else {
+            // Nothing was sent: not a wrong password, so nothing is noted.
+            out("No master password came in on standard input.");
             return Err(EXIT_CANCELLED);
-        }
-        let password = zeroize::Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_string());
+        };
         let result = Vault::open(env.clone(), &password);
         crate::openflow::note_attempt(&env.data_dir, &result, crate::attempts::Place::CommandLine);
+        if result.as_ref().err() == Some(&Error::WrongPassword) {
+            // The same growing pause as in the windows, so that a script
+            // cannot try passwords any faster than a person.
+            let streak = crate::attempts::Log::load(&env.data_dir).streak;
+            let pause = crate::ui::start::retry_delay(streak);
+            if pause > 0.0 {
+                std::thread::sleep(std::time::Duration::from_secs_f32(pause));
+            }
+        }
         return result.map(|v| (v, password)).map_err(|e| {
             out(&e.to_string());
             if e == Error::WrongPassword {
@@ -443,10 +464,16 @@ pub fn run_in(env: Env, parsed: Parsed, icon: egui::IconData) -> i32 {
                 .and_then(|bytes| crate::engine::export::read(&bytes, &password))
                 .and_then(|export| vault.import_list(&export));
             match result {
-                Ok(done) => out(&format!(
-                    "imported {} item(s) and {} pattern(s); {} were already in the list",
-                    done.items, done.rules, done.known
-                )),
+                Ok(done) => {
+                    out(&format!(
+                        "imported {} item(s) and {} pattern(s); {} were already in the list",
+                        done.items, done.rules, done.known
+                    ));
+                    for (name, why) in &done.conflicts {
+                        failures += 1;
+                        out(&format!("LEFT OUT {name}: {why}"));
+                    }
+                }
                 Err(e) => {
                     failures += 1;
                     out(&format!("FAILED   {e}"));
@@ -547,6 +574,16 @@ mod tests {
         assert!(parse(&args("--export")).unwrap().is_err());
         // There is no flag that takes a password.
         assert!(!crate::cli::USAGE.contains("--password "));
+    }
+
+    #[test]
+    fn an_empty_standard_input_is_no_password_at_all() {
+        let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+        assert!(password_line(&mut empty).is_none(), "nothing piped in");
+        let mut blank = std::io::Cursor::new(b"\r\n".to_vec());
+        assert!(password_line(&mut blank).is_none());
+        let mut piped = std::io::Cursor::new(b"two words \r\nnext line".to_vec());
+        assert_eq!(password_line(&mut piped).unwrap().as_str(), "two words ");
     }
 
     #[test]

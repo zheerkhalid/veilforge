@@ -3,6 +3,20 @@
 What changed in each version of VeilForge, in plain words.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-05
+
+Everything protected with earlier versions stays protected and opens as before.
+
+### Fixed
+
+- **Block programs and Invisible no longer take back changes when unlocking.** These modes leave an item usable, so files in it can be edited. Unlocking used to put the old "modified" date and attribute bits back on edited files, which removed the "archive" mark and the new date that backup and sync programs use to notice a change. Edited files now keep both; only what the mode added is taken off.
+- **Import no longer adds a second entry for a place that is already protected.** Importing an older export could bring back an entry for an item that had since been unlocked and protected again, or for a folder around (or inside) a protected item. Unlocking that stale entry would have put its old permissions over the current protection. Such entries are now left out and named.
+- **Patterns never hide files in a cloud-synced folder.** A pattern with "Hide and lock" in a OneDrive or Dropbox folder would have moved every new match away at the next look, without a warning, which the sync program takes for a delete. Such a pattern is now refused (choose Lock or Read only there), and one made with 1.2.0 says so instead of hiding.
+- **A pattern no longer fails at every look on files inside a protected folder** (for example one that is open for now); those files are protected with their folder.
+- **Clearing jump lists only removes the ones that really mention a protected item.** A protected `C:\Docs\a` also matched a jump list that only mentioned `C:\Docs\abc.txt`.
+- **`--password-stdin` never shows the password.** When standard input is a console instead of a pipe, the password window is used. Nothing on standard input is no longer counted as a wrong password, and wrong passwords there get the same growing pause as in the windows.
+- The Protect dialog says when making a very large folder invisible inside will take a while.
+
 ## [1.2.0] - 2026-12-05
 
 Everything you protected with 1.0 or 1.1 stays protected and opens as before. Nothing has to be unlocked before updating.
@@ -76,6 +90,7 @@ First release.
 - Tray icon, a hotkey that opens the window, optional right-click entries in File Explorer, an emergency sheet to print.
 - Installer (which restores everything before uninstalling) and a portable ZIP.
 
+[1.2.1]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.2.1
 [1.2.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.2.0
 [1.1.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.1.0
 [1.0.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.0.0

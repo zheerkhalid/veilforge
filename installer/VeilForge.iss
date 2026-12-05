@@ -1,7 +1,7 @@
 ; VeilForge installer (Inno Setup 6). Per-user: no administrator rights needed.
 
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.2.1"
 #endif
 ; Where cargo put the build (scripts/package.ps1 passes CARGO_TARGET_DIR).
 #ifndef TargetDir

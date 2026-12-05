@@ -7,7 +7,7 @@
 //! Importing adds what the current list does not know yet; nothing on the disk
 //! is touched by an import.
 
-use super::{crypto, Error, Result, Vault};
+use super::{crypto, safety, Error, Result, Vault};
 use crate::model::{Item, Rule};
 use serde::{Deserialize, Serialize};
 
@@ -29,12 +29,15 @@ pub struct Export {
 }
 
 /// What an import added.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Imported {
     pub items: usize,
     pub rules: usize,
     /// Items the list already had (left as they are).
     pub known: usize,
+    /// Items left out because the list already protects the same place, or a
+    /// folder around it or inside it, under another entry: (name, why).
+    pub conflicts: Vec<(String, String)>,
 }
 
 /// The file extension VeilForge suggests for exports.
@@ -84,6 +87,11 @@ impl Vault {
     /// Adds the items and rules of an export that this list does not have yet.
     /// Items are added as they were exported; the health check then says
     /// which of them are really on this PC.
+    ///
+    /// An exported item whose place the list already protects under another
+    /// entry (the same path, a folder around it or something inside it) is
+    /// left out: two entries for one place would each put back their own
+    /// recorded permissions over the other's protection.
     pub fn import_list(&mut self, export: &Export) -> Result<Imported> {
         let _lock = self.enter()?;
         let mut done = Imported::default();
@@ -92,6 +100,21 @@ impl Vault {
         for it in &export.items {
             if items.iter().any(|i| i.id == it.id) {
                 done.known += 1;
+                continue;
+            }
+            if let Some(other) = items
+                .iter()
+                .find(|i| safety::overlaps(&safety::norm(&i.original), &safety::norm(&it.original)))
+            {
+                let why = if safety::norm(&other.original) == safety::norm(&it.original) {
+                    "The list already protects this place under another entry.".to_string()
+                } else {
+                    format!(
+                        "It overlaps \"{}\", which the list already protects. Unlock that first.",
+                        other.name
+                    )
+                };
+                done.conflicts.push((it.name.clone(), why));
                 continue;
             }
             items.push(it.clone());

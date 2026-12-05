@@ -599,13 +599,6 @@ impl Main {
                         "Shows what will be restored before VeilForge stops protecting an item.",
                         &mut sh.settings.confirm_unlock,
                     );
-                    widgets::divider(ui);
-                    toggle_row(
-                        ui,
-                        "Show the item in File Explorer after unlocking it",
-                        "Opens its folder so you can get to work right away.",
-                        &mut sh.settings.open_after_unlock,
-                    );
                 });
 
                 widgets::card(ui, |ui| {

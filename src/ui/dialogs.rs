@@ -20,6 +20,8 @@ pub enum ConfirmAction {
     Release(Vec<String>),
     /// Unlock temporarily.
     OpenTemp(Vec<String>),
+    /// "Open in File Explorer" on a locked item: unlock it for now, then open it.
+    OpenTempAndReveal(String),
 }
 
 /// A dialog that asks for the master password again.
@@ -98,6 +100,8 @@ pub enum Dialog {
         path: std::path::PathBuf,
         pw: Box<PwDlg>,
     },
+    /// "Change mode" (1.3).
+    ChangeMode(Box<super::change::ChangeDlg>),
 }
 
 impl Dialog {
@@ -156,7 +160,10 @@ impl Dialog {
     fn dismissable(&self) -> bool {
         !matches!(
             self,
-            Dialog::Protect(_) | Dialog::ChangePassword(_) | Dialog::Pattern(_)
+            Dialog::Protect(_)
+                | Dialog::ChangePassword(_)
+                | Dialog::Pattern(_)
+                | Dialog::ChangeMode(_)
         )
     }
 }
@@ -178,7 +185,25 @@ fn results_ui(ui: &mut Ui, dlg: &ResultsDlg) -> (bool, bool) {
     widgets::para(
         ui,
         &match (worked, failed) {
+            (_, 0) if dlg.kind == OpKind::ChangeMode => {
+                let stopped = dlg
+                    .lines
+                    .iter()
+                    .filter(|l| l.result.as_deref().ok() == Some(ops::STOPPED_TEXT))
+                    .count();
+                if stopped > 0 {
+                    format!(
+                        "Stopped. {} were done; {stopped} were not reached and keep their old mode.",
+                        dlg.lines.len() - stopped
+                    )
+                } else {
+                    "Every item below is done. Items that were skipped keep their old mode.".to_string()
+                }
+            }
             (_, 0) => format!("All {} worked.", dlg.lines.len()),
+            (0, _) if dlg.kind == OpKind::ChangeMode => {
+                "None of them could be changed. Each keeps its old mode.".to_string()
+            }
             (0, _) => "None of them worked. Nothing was changed for the items below.".to_string(),
             _ => format!(
                 "{worked} worked, {failed} did not. Items that did not work were left as they were."
@@ -326,6 +351,7 @@ impl Main {
         let wait = self.attempts.tick(ctx);
         let groups = self.snap.groups.clone();
         let item_count = self.snap.items.len();
+        let snap = matches!(dialog, Dialog::ChangeMode(_)).then(|| self.snap.clone());
         // One id per kind of dialog: a modal keeps the size it had last time,
         // so dialogs sharing an id would inherit each other's size.
         let modal = egui::Modal::new(egui::Id::new("dialog").with(std::mem::discriminant(&dialog)))
@@ -368,6 +394,17 @@ impl Main {
                     }
                     None => {}
                 },
+                Dialog::ChangeMode(dlg) => {
+                    let snap = snap.as_ref().expect("taken above");
+                    match dlg.ui(ui, snap) {
+                        Some(super::change::ChangeChoice::Cancel) => close = true,
+                        Some(super::change::ChangeChoice::Start(o)) => {
+                            op = Some(o);
+                            close = true;
+                        }
+                        None => {}
+                    }
+                }
                 Dialog::Results(dlg) => {
                     let (c, r) = results_ui(ui, dlg);
                     close = c;
@@ -725,6 +762,10 @@ impl Main {
                 op = Some(match action {
                     ConfirmAction::Release(ids) => Op::Release(ids),
                     ConfirmAction::OpenTemp(ids) => Op::OpenTemp(ids),
+                    ConfirmAction::OpenTempAndReveal(id) => {
+                        self.pending_reveal = Some(id.clone());
+                        Op::OpenTemp(vec![id])
+                    }
                 });
             }
         }
@@ -742,6 +783,7 @@ impl Main {
     /// Progress of the running operation, on top of everything else.
     pub(super) fn working_overlay(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
+        let cancel = job.cancel.clone();
         // Quick operations finish before anything needs to be shown.
         if job.started.elapsed().as_millis() < 300 {
             return;
@@ -775,6 +817,20 @@ impl Main {
                 // One line, cut off; a Kurdish or Arabic name is drawn by Windows.
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
                 widgets::text_in(ui, rect, what, super::theme::regular(13.0), p.muted);
+                // A change of mode can stop between items; what is done stays done.
+                if let Some(flag) = &cancel {
+                    ui.add_space(8.0);
+                    if ops::stopped(flag) {
+                        ui.label(
+                            RichText::new("Stopping after this item…").size(13.0).color(p.warn),
+                        );
+                    } else if widgets::ghost_button(ui, "Stop after this item")
+                        .on_hover_text("Items already changed stay changed; the rest keep their old mode.")
+                        .clicked()
+                    {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
             });
     }
 }

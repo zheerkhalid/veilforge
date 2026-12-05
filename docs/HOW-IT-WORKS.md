@@ -83,6 +83,52 @@ whatever was written to then keeps its new "modified" date and its "archive"
 mark, so that backup and sync programs still see the change. Only what the
 mode itself added is taken off again.
 
+## Changing the mode
+
+"Change mode…" (Ctrl+M, the right-click menu, the details panel, the bar
+under the list, or `--change-mode` on the command line) protects items that
+are already in the list another way. The item keeps its entry: the same id,
+group, pattern and date. Items are changed one at a time, and each change is
+one journaled operation in three parts:
+
+1. **Out of the old mode.** Exactly the steps of "unlock for now": a hidden
+   item comes back from the holding folder to its place (names inside are
+   put back first), a locked one gets its permissions back, a stand-in is
+   removed, attribute bits and dates are restored. The recovery copy keeps
+   describing the old mode.
+2. **The plan.** The new mode is planned from the item as it now is, the same
+   way as when it was first protected (permissions, attributes, dates, new
+   random names), and the plan is written to the journal.
+3. **Into the new mode**, and the list is saved with the item in its new mode.
+
+After a crash, a journal without a plan is rolled back: the old mode is
+applied again. A journal with a plan is finished: the new mode is applied.
+If finishing does not work, the old mode is put back instead. So the item
+always ends in its old or its new protected state and never leaves the list.
+A change that fails with an ordinary error (a file inside is open in a
+program, for example) is rolled back at once and the report says why.
+
+A hidden item needs its original place only between the first and the last
+part. If something else has its name there, nothing is touched and the item
+stays hidden. Hiding is refused for items in cloud-synced folders (the sync
+program would take the move for a delete). Items that are open for now are
+locked first, or skipped, as you choose (`--lock-open` on the command line).
+For a pattern, the rule's own mode changes too, so later matches get the new
+mode; "Ask on open" is not offered for patterns. A long change can be stopped
+between items: what is done stays done.
+
+## Opening in File Explorer
+
+Unlocking (for now or for good, one item or many) never opens anything by
+itself. "Open in File Explorer" (Ctrl+E) does it when you ask: a folder is
+opened, a file is shown selected in its folder. It works directly for items
+that are open for now and for Read only, Block programs and Invisible items,
+which stay readable at their place; for a locked or hidden item VeilForge
+asks to unlock it for now first. The stand-in of an "Ask on open" item, and
+"Unlock with VeilForge" in Explorer's right-click menu, still open the item
+after the password: that is what they are for, and they lock it again when
+it is closed.
+
 ## Patterns
 
 A pattern protects everything in one folder (and, if you like, the folders
@@ -128,7 +174,9 @@ unlocking it would put its old permissions over the current protection.
 
 Everything the main window does to items can also be done from a console or a
 script: `--protect <path> [--mode hide|lock|ask|read-only|no-run|invisible]`,
-`--protect <folder> --mask "*.docx"`, `--unlock <path> --for-good`, `--list`,
+`--protect <folder> --mask "*.docx"`, `--change-mode <path>|--all|--group
+<name>|--from-mode <mode>|--pattern <folder> --mode <mode>`,
+`--unlock <path> --for-good`, `--list`,
 `--status`, `--lock-all`, `--rescan`, `--clear-traces`, `--export <file>`,
 `--import <file>` (see `VeilForge.exe --help`). The master password is never an
 argument, because other programs can read a process's arguments: it is asked

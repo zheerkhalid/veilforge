@@ -3,6 +3,28 @@
 What changed in each version of VeilForge, in plain words.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-05
+
+Everything protected with earlier versions stays protected and opens as before. Nothing has to be unlocked before updating.
+
+### Added
+
+- **Change how items are protected, without taking them off the list.** Select one item or many, choose "Change mode…" and pick the new way, with the same cards as the Protect dialog (and the same options: scramble the names inside, lock or hide under a stand-in, make everything inside invisible). Each item keeps its place in the list, its group and its date; only the mode changes.
+  - Before anything happens the dialog says what will happen, for example "12 items: 8 Hide and lock → Read only, 4 already Read only, skipped", and warns about what matters: hiding is refused in cloud-synced folders, Ask on open leaves a stand-in with the item's name, large folders take a while.
+  - Items that are open for now: lock them first and then change them, or skip them. You choose.
+  - Each item is changed on its own and safely: it is put back as it was for a moment and then protected the new way, with every step written down first. If the PC crashes or loses power in the middle, VeilForge finishes the change or puts the old mode back the next time it opens. An item is never left unprotected and never drops off the list. If something goes wrong with one item (a file that is open, for example), that item keeps its old mode.
+  - A hidden item has to come back to its place for that moment. If something else now has its name there, the item is left as it is and the report says why.
+  - You can stop after any item. Items already changed stay changed; the report lists every item.
+  - "Change mode…" is in the bar under the list, in the right-click menu, in the details panel and on **Ctrl+M**. Patterns have it too: new matches and everything the pattern found get the new mode.
+  - On the command line: `--change-mode <path>... --mode <mode>`, or `--all`, `--group <name>`, `--from-mode <mode>` (these can be combined) or `--pattern <folder>`. Items open for now are skipped unless you add `--lock-open`.
+- **Selecting several items is easier.** Ctrl+click adds a row, Shift+click selects a range, Ctrl+A selects everything shown, and a new "Select" menu selects by protection, by group or the items that are open for now.
+- **"Open in File Explorer"** in the details panel, in the right-click menu and on **Ctrl+E**. A folder is opened; a file is shown selected in its folder. It works right away for items that are open for now and for Read only, Block programs and Invisible items, which stay readable where they are. For a locked or hidden item VeilForge first asks whether to unlock it for now, then opens it.
+
+### Changed
+
+- **Unlocking no longer opens File Explorer by itself**, whether you unlock one item or many, for now or for good, from the window or the command line. Use "Open in File Explorer" when you want to go there. The setting "Show the item in File Explorer after unlocking it" was removed for that reason; an older settings file that had it on is simply ignored.
+- The one exception stays as it was: double-clicking the stand-in of an "Ask on open" item and typing the password still opens the item with its program (or its folder), because that is what the stand-in is for. The same goes for "Unlock with VeilForge" in the Explorer right-click menu (`--unlock <path>`), which works like the stand-in: it opens the item and locks it again when you close it.
+
 ## [1.2.1] - 2026-12-05
 
 Everything protected with earlier versions stays protected and opens as before.
@@ -90,6 +112,7 @@ First release.
 - Tray icon, a hotkey that opens the window, optional right-click entries in File Explorer, an emergency sheet to print.
 - Installer (which restores everything before uninstalling) and a portable ZIP.
 
+[1.3.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.3.0
 [1.2.1]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.2.1
 [1.2.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.2.0
 [1.1.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.1.0

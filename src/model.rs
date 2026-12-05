@@ -48,6 +48,18 @@ impl Mode {
         }
     }
 
+    /// The name the dialogs use for the mode ("Hide and lock", "Read only").
+    pub fn title(self) -> &'static str {
+        match self {
+            Mode::Lock => "Lock",
+            Mode::Hide => "Hide and lock",
+            Mode::Ask => "Ask on open",
+            Mode::ReadOnly => "Read only",
+            Mode::NoRun => "Block programs",
+            Mode::Invisible => "Invisible",
+        }
+    }
+
     /// The word used on the command line (`--mode hide`).
     pub fn cli_name(self) -> &'static str {
         match self {

@@ -326,6 +326,22 @@ fn item(
     }
 }
 
+/// One invented locked item in `mode` (tests of the summaries).
+pub fn sample_item(mode: Mode) -> Item {
+    item(
+        r"D:\Work\Price lists",
+        Kind::Folder,
+        mode,
+        true,
+        true,
+        "",
+        1_000,
+        3,
+        0,
+        false,
+    )
+}
+
 /// The invented pattern rule and the files it found.
 const RULE_ID: &str = "5eed0f00d5eed0f0";
 const RULE_FOLDER: &str = "C:\\Users\\alex\\Documents\\Contracts";
@@ -493,6 +509,52 @@ impl DemoVault {
             result: Ok(it.original.clone()),
             path: Some(PathBuf::from(it.original)),
         }
+    }
+
+    /// "Change mode" on one invented item, the way the engine reports it.
+    fn change_one(
+        &mut self,
+        id: &str,
+        change: &crate::engine::change::ModeChange,
+        open: crate::engine::change::OpenItems,
+    ) -> Line {
+        use crate::engine::change::{already, Changed, OpenItems};
+        let name = self.name(id);
+        let state = self.state(id);
+        let Some(it) = self.items.iter().find(|i| i.id == id).cloned() else {
+            return Line::err(name, Error::NotFound("This item is no longer in the list.".into()));
+        };
+        if already(&it, change) {
+            return Line::ok(name, Changed::Already.text(change));
+        }
+        if state == State::Missing {
+            return Line::err(
+                name,
+                Error::NotFound("It is not where VeilForge left it. Run the health check first.".into()),
+            );
+        }
+        if state == State::Open && open == OpenItems::Skip {
+            return Line::ok(name, Changed::SkippedOpen.text(change));
+        }
+        let mut new = item(
+            &it.original,
+            it.kind,
+            change.mode,
+            change.ask_hidden,
+            change.scramble,
+            &it.group,
+            it.size,
+            it.files,
+            it.locked_at,
+            it.reduced,
+        );
+        new.rule = it.rule.clone();
+        new.deep = change.mode == Mode::Invisible && change.deep && it.kind == Kind::Folder;
+        if let Some(slot) = self.items.iter_mut().find(|i| i.id == id) {
+            *slot = new;
+        }
+        self.states.insert(id.to_string(), State::Locked);
+        Line::ok(name, Changed::Switched { from: it.mode }.text(change))
     }
 
     /// Runs an operation on the invented list. Nothing touches the disk.
@@ -692,6 +754,31 @@ impl DemoVault {
             Op::ClearTraces(_) => out.count = 3,
             // Nothing is written or read in the demo.
             Op::Export { .. } | Op::Import { .. } => {}
+            Op::ChangeMode {
+                ids, change, open, ..
+            } => {
+                for id in ids {
+                    let line = self.change_one(&id, &change, open);
+                    out.lines.push(line);
+                }
+            }
+            Op::ChangeRuleMode {
+                rule, change, open, ..
+            } => {
+                if let Some(r) = self.rules.iter_mut().find(|r| r.id == rule) {
+                    r.mode = change.mode;
+                }
+                let ids: Vec<String> = self
+                    .items
+                    .iter()
+                    .filter(|i| i.rule.as_deref() == Some(rule.as_str()))
+                    .map(|i| i.id.clone())
+                    .collect();
+                for id in ids {
+                    let line = self.change_one(&id, &change, open);
+                    out.lines.push(line);
+                }
+            }
         }
         out
     }

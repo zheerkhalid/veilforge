@@ -13,7 +13,7 @@ Set a master password, add files and folders to the list, and they are hidden an
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows11&logoColor=white" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-B7410E?style=for-the-badge&logo=rust&logoColor=white" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-8B5CF6?style=for-the-badge" />
-  <img alt="EXE size" src="https://img.shields.io/badge/EXE-7.4%20MB-475569?style=for-the-badge" />
+  <img alt="EXE size" src="https://img.shields.io/badge/EXE-7.5%20MB-475569?style=for-the-badge" />
 </p>
 
 <p>
@@ -22,7 +22,7 @@ Set a master password, add files and folders to the list, and they are hidden an
   <img alt="No driver" src="https://img.shields.io/badge/kernel%20driver-none-10C98F?style=flat-square" />
   <img alt="Not encryption" src="https://img.shields.io/badge/files-never%20encrypted%20or%20rewritten-475569?style=flat-square" />
   <img alt="Setup and portable" src="https://img.shields.io/badge/setup%20%2B%20portable-no%20runtimes-10C98F?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-143%20passing-10C98F?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-166%20passing-10C98F?style=flat-square" />
   <img alt="Made by Zheer Khalid" src="https://img.shields.io/badge/made%20by-Zheer%20Khalid-FF5A4E?style=flat-square" />
 </p>
 
@@ -58,6 +58,8 @@ The usual way is the first one, and it is what the Protect dialog picks unless y
 | **Block programs** | Stays in place and works as usual, except that no program inside it can start, including programs saved there later | A Downloads or USB-copy folder |
 | **Invisible** | Stays in place and keeps working for every program, but is marked hidden + system, so Explorer and Windows Search leave it out. **Much weaker than Hide and lock:** `dir /a` and "show protected operating system files" still show it | Things programs must keep using by their path |
 
+**Changed your mind?** Select any number of items and choose **Change mode…** (Ctrl+M): they switch to another way of protecting, one at a time and safely, and keep their place in the list, their group and their date. Patterns can change their mode too.
+
 **Patterns** protect files by name inside a folder (for example `*.docx; report-*.pdf`), including new matches: VeilForge looks again each time it is unlocked, when you click "Look again now", or with `--rescan`.
 
 ## ✨ Features
@@ -70,7 +72,9 @@ The usual way is the first one, and it is what the Protect dialog picks unless y
 - Add files and folders by button or drag and drop
 - **Patterns** such as `*.docx` that also catch files added later, with the number of matches shown before you confirm
 - One list: name, original location, mode, state, size, date
-- Unlock temporarily, unlock for good, lock all, unlock all
+- **Change the mode of one item or many at once** (Ctrl+M), without taking them off the list: Hide and lock → Read only, Lock → Invisible, any pair. Crash-safe, can be stopped between items, with a report at the end
+- Select with Ctrl+click, Shift+click, Ctrl+A, or **by protection or group**
+- Unlock temporarily, unlock for good, lock all, unlock all. Unlocking never opens windows by itself; **Open in File Explorer** (Ctrl+E) does when you ask
 - Groups and search
 - **Kurdish, Arabic and other right-to-left names** shown properly
 - Optional **Lock / Unlock with VeilForge** in the Explorer right-click menu
@@ -96,7 +100,7 @@ The usual way is the first one, and it is what the Protect dialog picks unless y
 
 ### 🛟 Built not to lose anything
 - Every step is a rename or a permission change that can be undone; your files' contents are never touched
-- A step-by-step journal, so a crash or power cut in the middle is recovered
+- A step-by-step journal, so a crash or power cut in the middle is recovered. A change of mode always ends in the old or the new mode, never unprotected
 - The list of protected items is stored encrypted, with rolling backups
 - A recovery copy for each item is kept with the item itself
 - Unlocking restores location, name, permissions, attributes and dates exactly
@@ -124,6 +128,10 @@ The usual way is the first one, and it is what the Protect dialog picks unless y
 <tr>
 <td width="50%" align="center"><b>Patterns</b><br><img src="docs/screenshots/patterns.png" alt="Patterns page" /></td>
 <td width="50%" align="center"><b>Protect by pattern, with the match count</b><br><img src="docs/screenshots/pattern.png" alt="Protect by pattern dialog" /></td>
+</tr>
+<tr>
+<td width="50%" align="center"><b>Change the mode of several items at once</b><br><img src="docs/screenshots/change-mode.png" alt="Change mode dialog with five items selected and Read only chosen" /></td>
+<td width="50%" align="center"><b>Selecting several items</b><br><img src="docs/screenshots/selection.png" alt="Several items selected in the list" /></td>
 </tr>
 <tr>
 <td width="50%" align="center"><b>Password prompt on open</b><br><img src="docs/screenshots/prompt.png" alt="Password prompt" /></td>
@@ -161,14 +169,16 @@ Get it from the [**latest release**](https://github.com/zheerkhalid/veilforge/re
 |---|---|
 | `VeilForge-Setup.exe` | Per-user installer with shortcuts, the optional right-click menu and an uninstaller |
 | `VeilForge-x.y.z-portable-x64.zip` | Portable: unzip and run. The list of protected items lives next to the EXE |
-| `VeilForge.exe` | The bare 7.4 MB EXE |
+| `VeilForge.exe` | The bare 7.5 MB EXE |
 
 **There is no password recovery.** Without the master password VeilForge cannot tell which hidden item is which. Print the emergency sheet, and unlock everything before you reinstall Windows or move a drive to another PC.
 
 > [!NOTE]
+> **Version 1.3** lets you change how items are protected without taking them off the list, adds Ctrl/Shift selection and "Open in File Explorer", and stops opening File Explorer by itself after unlocking. See the [changelog](CHANGELOG.md).
+>
 > **Version 1.2** adds Read only, Block programs and Invisible, patterns, clearing traces, a full command line, export and import, and a password for uninstalling. See the [changelog](CHANGELOG.md). Items protected with 1.0 and 1.1 stay protected and open as before.
 >
-> **What has been tested, and how.** Every mode (protect, check that what should be refused is refused, restore exactly), crash recovery for every mode, patterns, export and import, clearing traces (against a temporary folder and a temporary registry key) and the upgrade from 1.0.0 are tested by running them, in temporary folders. The command line was run against a temporary data folder. Not yet done by hand: clicking through the window with a mouse, locking or sleeping a real PC, starting in Safe Mode, and running the installer. Try it on copies of files first.
+> **What has been tested, and how.** Every mode (protect, check that what should be refused is refused, restore exactly), crash recovery for every mode, changing every mode into every other one on files and folders with a crash at every step of the change (and restoring exactly afterwards), patterns, export and import, clearing traces (against a temporary folder and a temporary registry key) and the upgrade from 1.0.0 are tested by running them, in temporary folders. The command line was run against a temporary data folder. Not yet done by hand: clicking through the window with a mouse, locking or sleeping a real PC, starting in Safe Mode, and running the installer. Try it on copies of files first.
 
 ## ⌨️ Command line
 
@@ -178,6 +188,9 @@ Every command that needs it asks for the master password in a small password win
 |---|---|
 | `VeilForge.exe --protect <path>... [--mode hide\|lock\|ask\|read-only\|no-run\|invisible]` | Protect files or folders (`hide`, which is Hide and lock, unless you choose) |
 | `VeilForge.exe --protect <folder> --mask "*.docx;*.pdf" [--subfolders]` | Protect by pattern, now and at every later look |
+| `VeilForge.exe --change-mode <path>... --mode <mode>` | Protect items already in the list another way; they keep their place, group and date |
+| `VeilForge.exe --change-mode --all \| --group <name> \| --from-mode <mode> --mode <mode>` | The same for everything, a group or every item in one mode (combine to narrow it down). Items open for now are skipped unless you add `--lock-open` |
+| `VeilForge.exe --change-mode --pattern <folder> --mode <mode>` | Change a pattern's mode and every item it found |
 | `VeilForge.exe --unlock <path> --for-good` | Unlock and put back as it was, and take it off the list |
 | `VeilForge.exe --list` | Show what is protected: mode, state, place |
 | `VeilForge.exe --status` | How many items, how many open, problems found |

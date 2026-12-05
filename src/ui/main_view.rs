@@ -52,6 +52,8 @@ pub struct Job {
     pub kind: OpKind,
     pub progress: Arc<Mutex<Progress>>,
     pub started: Instant,
+    /// For operations that can stop between items ("Stop after this item").
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 pub struct Main {
@@ -65,6 +67,10 @@ pub struct Main {
     pub sort: (SortCol, bool),
     pub checked: HashSet<String>,
     pub selected: Option<String>,
+    /// The row a Shift+click selects from (the last plain or Ctrl click).
+    pub(super) anchor: Option<String>,
+    /// "Open in File Explorer" on a locked item: open it once it is unlocked.
+    pub(super) pending_reveal: Option<String>,
     pub dialog: Option<Dialog>,
     pub job: Option<Job>,
     pub health: Option<Vec<Health>>,
@@ -107,6 +113,8 @@ impl Main {
             sort: (SortCol::Date, false),
             checked: HashSet::new(),
             selected: None,
+            anchor: None,
+            pending_reveal: None,
             dialog: None,
             job: None,
             health: None,
@@ -148,6 +156,7 @@ impl Main {
             return;
         }
         let kind = op.kind();
+        let cancel = op.cancel_flag();
         if let Some(demo) = &mut self.demo {
             let outcome = demo.run(op);
             let snapshot = demo.snapshot();
@@ -163,6 +172,7 @@ impl Main {
             kind,
             progress: progress.clone(),
             started: Instant::now(),
+            cancel,
         });
         let core = sh.core.clone();
         sh.spawn(ctx, move || {
@@ -330,6 +340,10 @@ impl Main {
             }
             // Looking again when the list is opened is quiet when nothing is new.
             OpKind::Rescan if outcome.lines.is_empty() => {}
+            // A change of mode always ends with its report, item by item.
+            OpKind::ChangeMode => {
+                self.dialog = Some(Dialog::results(kind, outcome.lines, sh.elevated));
+            }
             OpKind::PanicRestore => {
                 self.attempts = Attempts::default();
                 self.checked.clear();
@@ -340,8 +354,10 @@ impl Main {
                 self.dialog = Some(Dialog::results(kind, outcome.lines, sh.elevated));
             }
             _ => {
-                if kind == OpKind::OpenTemp && sh.settings.open_after_unlock {
-                    self.show_in_explorer(sh, &outcome.lines);
+                // Unlocking never opens File Explorer by itself (1.3): only
+                // "Open in File Explorer" does, which may have unlocked first.
+                if kind == OpKind::OpenTemp {
+                    self.reveal_pending(sh);
                 }
                 if kind == OpKind::Repair && outcome.lines.len() == 1 {
                     let text = outcome.lines[0]
@@ -358,15 +374,52 @@ impl Main {
         }
     }
 
-    /// Opens File Explorer at the items that were just unlocked (at most three windows).
-    fn show_in_explorer(&mut self, sh: &mut Shared, lines: &[Line]) {
-        if sh.demo || sh.shot {
+    /// "Open in File Explorer" (1.3): opens the item if it can be reached
+    /// now; a locked item is first offered to be unlocked for now.
+    pub(super) fn reveal_item(&mut self, ctx: &egui::Context, sh: &mut Shared, id: &str) {
+        let Some(item) = self.snap.item(id).cloned() else {
             return;
+        };
+        match super::reveal::decide(&item, self.state_of(id)) {
+            super::reveal::Reveal::Open { path, folder } => {
+                if sh.demo || sh.shot {
+                    sh.toast("Demo: File Explorer is not opened.", false);
+                } else if let Err(e) = sh.launcher.open(&path, folder) {
+                    sh.toast(e, true);
+                }
+            }
+            super::reveal::Reveal::UnlockFirst => {
+                self.dialog = Some(Dialog::Confirm {
+                    title: "Unlock it for now?".into(),
+                    text: format!(
+                        "\"{}\" is locked. To open it in File Explorer it is first unlocked for now: back at its place and open to anyone using this Windows account, until it is locked again (by you, or by VeilForge on its own).",
+                        item.name
+                    ),
+                    button: "Unlock for now and open".into(),
+                    danger: false,
+                    action: super::dialogs::ConfirmAction::OpenTempAndReveal(id.to_string()),
+                });
+                let _ = ctx;
+            }
+            super::reveal::Reveal::Unavailable(why) => sh.toast(why, true),
         }
-        for path in lines.iter().filter_map(|l| l.path.as_ref()).take(3) {
-            if let Err(e) = crate::sys::reveal_in_explorer(path) {
+    }
+
+    /// After an unlock that "Open in File Explorer" asked for: open it.
+    fn reveal_pending(&mut self, sh: &mut Shared) {
+        let Some(id) = self.pending_reveal.take() else {
+            return;
+        };
+        let Some(item) = self.snap.item(&id).cloned() else {
+            return;
+        };
+        if let super::reveal::Reveal::Open { path, folder } =
+            super::reveal::decide(&item, self.state_of(&id))
+        {
+            if sh.demo || sh.shot {
+                sh.toast("Demo: File Explorer is not opened.", false);
+            } else if let Err(e) = sh.launcher.open(&path, folder) {
                 sh.toast(e, true);
-                break;
             }
         }
     }
@@ -479,14 +532,35 @@ impl Main {
     // ----------------------------------------------------------------------------------
 
     /// Returns true when Ctrl+L asked to lock VeilForge.
-    fn handle_keys(&mut self, ctx: &egui::Context) -> bool {
-        let (find, escape, lock) = ctx.input(|i| {
+    fn handle_keys(&mut self, ctx: &egui::Context, sh: &mut Shared) -> bool {
+        let (find, escape, lock, change, reveal, all) = ctx.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(Key::F),
                 i.key_pressed(Key::Escape),
                 i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::L),
+                i.modifiers.command && i.key_pressed(Key::M),
+                i.modifiers.command && i.key_pressed(Key::E),
+                i.modifiers.command && i.key_pressed(Key::A),
             )
         });
+        let free = self.dialog.is_none() && self.job.is_none() && self.tab == Tab::Items;
+        // Ctrl+A in the search box selects its text, not the items.
+        let typing = ctx.memory(|m| m.focused().is_some());
+        if all && free && !typing {
+            self.select_all_shown();
+        }
+        if change && free {
+            let ids = self.acting_on();
+            self.ask_change_mode(sh, ids);
+        }
+        if reveal && free {
+            if let Some(id) = self.selected.clone().or_else(|| match self.acting_on().as_slice() {
+                [one] => Some(one.clone()),
+                _ => None,
+            }) {
+                self.reveal_item(ctx, sh, &id);
+            }
+        }
         if lock && self.dialog.is_none() && self.job.is_none() {
             return true;
         }
@@ -846,7 +920,7 @@ impl Main {
         logo: Option<&TextureHandle>,
     ) -> Option<Go> {
         let mut go = None;
-        if self.handle_keys(ctx) {
+        if self.handle_keys(ctx, sh) {
             go = Some(Go::Lock);
         }
         if self.job.is_some() {
@@ -953,6 +1027,27 @@ pub fn demo_screen(view: &str, sh: &mut Shared) -> Screen {
             dlg.checked(0, crate::demo::precheck(&paths[0]), &sh.settings);
             dlg.mode = crate::model::Mode::ReadOnly;
             main.dialog = Some(Dialog::Protect(Box::new(dlg)));
+        }
+        // "Change mode" (1.3) for a few selected items, Read only chosen.
+        "change-mode" => {
+            let ids: Vec<String> = [
+                "Tax 2025",
+                "Medical",
+                "Recovery codes.txt",
+                "Diary.docx",
+                "Templates",
+            ]
+            .iter()
+            .filter_map(|n| id_of(&main, n))
+            .collect();
+            main.checked = ids.iter().cloned().collect();
+            let mut dlg = super::change::ChangeDlg::new(
+                super::change::Target::Items(ids),
+                &main.snap,
+                crate::engine::safety::Special::real(&sh.env),
+            );
+            dlg.mode = crate::model::Mode::ReadOnly;
+            main.dialog = Some(Dialog::ChangeMode(Box::new(dlg)));
         }
         "patterns" => main.tab = Tab::Patterns,
         "pattern" => {

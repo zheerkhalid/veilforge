@@ -9,6 +9,7 @@
 //! 3 the command was not understood, 4 nothing is set up here or a path was
 //! not found.
 
+use crate::engine::change::{Changed, ModeChange, OpenItems};
 use crate::engine::{Env, Error, ProtectOptions, Vault};
 use crate::model::{Mode, State};
 use crate::settings::Settings;
@@ -40,6 +41,13 @@ pub enum Command {
     },
     /// Unlock for good.
     Release(Vec<PathBuf>),
+    /// Protect items that are in the list another way (1.3).
+    ChangeMode {
+        which: Which,
+        change: ModeChange,
+        /// Lock items that are open for now first (otherwise they are skipped).
+        lock_open: bool,
+    },
     List,
     Status,
     /// Lock every temporarily open item again.
@@ -50,6 +58,27 @@ pub enum Command {
     Import { path: PathBuf },
     /// For the uninstaller: may VeilForge be removed? Asks for the master password.
     UninstallCheck,
+}
+
+/// Which items `--change-mode` works on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Which {
+    /// Items by their original path (or their stand-in's).
+    pub paths: Vec<PathBuf>,
+    pub all: bool,
+    pub group: Option<String>,
+    pub from: Option<Mode>,
+    /// A pattern rule, by its folder.
+    pub pattern: Option<PathBuf>,
+}
+
+fn mode_arg(text: &str) -> Result<Mode, String> {
+    Mode::from_cli(text).ok_or_else(|| {
+        format!(
+            "Unknown mode \"{text}\". Use one of: {}.",
+            Mode::ALL.map(|m| m.cli_name()).join(", ")
+        )
+    })
 }
 
 /// What `parse` found.
@@ -80,7 +109,51 @@ fn value(args: &[String], flag: &str) -> Option<String> {
 /// `--unlock` without `--for-good`, ... are handled elsewhere).
 pub fn parse(args: &[String]) -> Option<Result<Parsed, String>> {
     let has = |f: &str| args.iter().any(|a| a.eq_ignore_ascii_case(f));
-    let command = if has("--protect") {
+    let command = if has("--change-mode") {
+        let Some(m) = value(args, "--mode") else {
+            return Some(Err("--change-mode needs --mode, the new way to protect.".into()));
+        };
+        let mode = match mode_arg(&m) {
+            Ok(m) => m,
+            Err(e) => return Some(Err(e)),
+        };
+        let from = match value(args, "--from-mode").map(|m| mode_arg(&m)) {
+            Some(Err(e)) => return Some(Err(e)),
+            Some(Ok(m)) => Some(m),
+            None => None,
+        };
+        let which = Which {
+            paths: values_after(args, "--change-mode")
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+            all: has("--all"),
+            group: value(args, "--group"),
+            from,
+            pattern: value(args, "--pattern").map(PathBuf::from),
+        };
+        if which.paths.is_empty()
+            && !which.all
+            && which.group.is_none()
+            && which.from.is_none()
+            && which.pattern.is_none()
+        {
+            return Some(Err(
+                "--change-mode needs the items: paths, --all, --group <name>, --from-mode <mode> or --pattern <folder>."
+                    .into(),
+            ));
+        }
+        Command::ChangeMode {
+            which,
+            change: ModeChange {
+                mode,
+                ask_hidden: !has("--locked"),
+                scramble: !has("--no-scramble"),
+                deep: !has("--shallow"),
+            },
+            lock_open: has("--lock-open"),
+        }
+    } else if has("--protect") {
         let paths: Vec<PathBuf> = values_after(args, "--protect")
             .into_iter()
             .map(PathBuf::from)
@@ -430,6 +503,106 @@ pub fn run_in(env: Env, parsed: Parsed, icon: egui::IconData) -> i32 {
                         failures += 1;
                         out(&format!("FAILED   {}: {e}", path.display()));
                     }
+                }
+            }
+        }
+        Command::ChangeMode {
+            which,
+            change,
+            lock_open,
+        } => {
+            let open = if lock_open {
+                OpenItems::LockFirst
+            } else {
+                OpenItems::Skip
+            };
+            let report = |vault: &Vault, id: &str, r: &crate::engine::Result<Changed>| {
+                let path = vault
+                    .item(id)
+                    .map(|i| i.original.clone())
+                    .unwrap_or_default();
+                match r {
+                    Ok(Changed::Switched { from }) => out(&format!(
+                        "changed  {} -> {}  {path}",
+                        from.cli_name(),
+                        change.mode.cli_name()
+                    )),
+                    Ok(Changed::Already) => out(&format!(
+                        "same     already {}  {path}",
+                        change.mode.cli_name()
+                    )),
+                    Ok(Changed::SkippedOpen) => out(&format!(
+                        "skipped  open for now (add --lock-open to lock it first)  {path}"
+                    )),
+                    Err(e) => out(&format!("FAILED   {path}: {e}")),
+                }
+            };
+            if let Some(folder) = &which.pattern {
+                let folder = std::path::absolute(folder).unwrap_or(folder.clone());
+                let key = crate::engine::safety::norm(&folder.to_string_lossy());
+                let rule = vault
+                    .rules()
+                    .iter()
+                    .find(|r| crate::engine::safety::norm(&r.folder) == key)
+                    .map(|r| r.id.clone());
+                match rule {
+                    None => {
+                        failures += 1;
+                        not_found += 1;
+                        out(&format!("NOT FOUND {}: no pattern for this folder.", folder.display()));
+                    }
+                    Some(rule) => {
+                        match vault.change_rule_mode(&rule, &change, open, None, &mut quiet) {
+                            Ok(results) => {
+                                out(&format!("pattern  now {}  {}", change.mode.cli_name(), folder.display()));
+                                for (id, r) in &results {
+                                    report(&vault, id, r);
+                                    failures += r.is_err() as usize;
+                                }
+                            }
+                            Err(e) => {
+                                failures += 1;
+                                out(&format!("FAILED   {}: {e}", folder.display()));
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mut ids: Vec<String> = Vec::new();
+                for path in &which.paths {
+                    let path = std::path::absolute(path).unwrap_or(path.clone());
+                    let key = crate::engine::safety::norm(&path.to_string_lossy());
+                    match vault.items().iter().find(|i| {
+                        crate::engine::safety::norm(&i.original) == key
+                            || i.standin
+                                .as_deref()
+                                .is_some_and(|s| crate::engine::safety::norm(s) == key)
+                    }) {
+                        Some(i) => ids.push(i.id.clone()),
+                        None => {
+                            failures += 1;
+                            not_found += 1;
+                            out(&format!("NOT FOUND {}: it is not in the list.", path.display()));
+                        }
+                    }
+                }
+                if which.paths.is_empty() {
+                    ids = vault
+                        .items()
+                        .iter()
+                        .filter(|i| which.group.as_ref().is_none_or(|g| &i.group == g))
+                        .filter(|i| which.from.is_none_or(|m| i.mode == m))
+                        .map(|i| i.id.clone())
+                        .collect();
+                    if ids.is_empty() {
+                        failures += 1;
+                        not_found += 1;
+                        out("NOT FOUND no item in the list matches.");
+                    }
+                }
+                for (id, r) in vault.change_many(&ids, &change, open, None, &mut quiet) {
+                    report(&vault, &id, &r);
+                    failures += r.is_err() as usize;
                 }
             }
         }

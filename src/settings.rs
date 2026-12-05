@@ -40,7 +40,9 @@ pub struct Settings {
     pub ask_default_hidden: bool,
     /// Ask before unlocking an item permanently.
     pub confirm_unlock: bool,
-    /// Show the item in File Explorer after unlocking it temporarily.
+    /// No longer used (1.3): unlocking never opens File Explorer by itself;
+    /// "Open in File Explorer" does that when asked. Kept so that settings
+    /// files stay readable by older versions, and always written as false.
     pub open_after_unlock: bool,
     /// Closing the window keeps VeilForge running (tray icon or hotkey).
     pub close_to_background: bool,
@@ -70,7 +72,7 @@ impl Default for Settings {
             default_mode: Mode::Hide,
             ask_default_hidden: true,
             confirm_unlock: true,
-            open_after_unlock: true,
+            open_after_unlock: false,
             close_to_background: true,
             lock_on_close: true,
             clear_traces: false,
@@ -85,6 +87,9 @@ pub const MAX_MINUTES: u32 = 24 * 60;
 impl Settings {
     /// Brings out-of-range values (a hand-edited file) back into range.
     pub fn sanitize(&mut self) {
+        // 1.3: unlocking no longer opens File Explorer, whatever an older
+        // settings file says.
+        self.open_after_unlock = false;
         self.auto_lock_minutes = self.auto_lock_minutes.min(MAX_MINUTES);
         self.relock_idle_minutes = self.relock_idle_minutes.min(MAX_MINUTES);
         if self.hotkey.chars().count() > 40 {

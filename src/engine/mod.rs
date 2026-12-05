@@ -317,13 +317,19 @@ pub const JOURNAL_STEPS: &[&str] = &[
 ];
 
 /// One sealed journal record.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 enum Record {
     /// Written before anything is touched: the operation and the complete item
     /// it works on (for `protect` / `relock`: the item as it will be).
     Begin { op: String, plan: Box<Item> },
     /// Written before each physical step.
     Step(String),
+    /// 1.3: the first record of a change of mode, written before anything
+    /// is touched: the item as it is (in its old mode) and the new mode.
+    Change { from: Box<Item>, mode: Mode },
+    /// 1.3: the item planned in its new mode, written once it is back in its
+    /// original state and before the new mode is applied.
+    Planned(Box<Item>),
 }
 
 /// Whether steps are journaled (a normal operation) or not (recovery).
@@ -340,6 +346,9 @@ macro_rules! step {
         $self.step_end($ctx, $name)?;
     }};
 }
+
+// After `step!`, which it uses.
+pub mod change;
 
 fn io_text(what: &str, e: std::io::Error) -> Error {
     Error::Io(format!("{what}: {e}"))
@@ -968,10 +977,24 @@ impl Vault {
         if !store::journal_exists(&dir) {
             return Vec::new();
         }
-        let begin = store::journal_read(&dir)
-            .first()
-            .and_then(|r| self.keys.open_record(r))
-            .and_then(|plain| serde_json::from_slice::<Record>(&plain).ok());
+        let records: Vec<Option<Record>> = store::journal_read(&dir)
+            .iter()
+            .map(|r| {
+                self.keys
+                    .open_record(r)
+                    .and_then(|plain| serde_json::from_slice::<Record>(&plain).ok())
+            })
+            .collect();
+        let begin = records.first().cloned().flatten();
+        if let Some(Record::Change { from, .. }) = begin {
+            let planned = records.iter().find_map(|r| match r {
+                Some(Record::Planned(p)) => Some((**p).clone()),
+                _ => None,
+            });
+            let name = from.name.clone();
+            let (result, line) = self.recover_change(*from, planned, failed_cleanly);
+            return self.journal_outcome(&dir, &name, result, line);
+        }
         let Some(Record::Begin { op, plan }) = begin else {
             // Written under another password or torn before the first record
             // was complete (then nothing had been touched yet).
@@ -1039,9 +1062,20 @@ impl Vault {
             ),
             _ => (Ok(()), String::new()),
         };
+        self.journal_outcome(&dir, &name, result, line)
+    }
+
+    /// Clears the journal when recovery worked, and words the outcome.
+    fn journal_outcome(
+        &mut self,
+        dir: &Path,
+        name: &str,
+        result: Result<()>,
+        line: String,
+    ) -> Vec<String> {
         match result {
             Ok(()) => {
-                let _ = store::journal_clear(&dir);
+                let _ = store::journal_clear(dir);
                 if line.is_empty() {
                     Vec::new()
                 } else {
@@ -1050,7 +1084,7 @@ impl Vault {
             }
             Err(Error::NotFound(why)) => {
                 // The item itself is gone; there is nothing left to bring back.
-                let _ = store::journal_clear(&dir);
+                let _ = store::journal_clear(dir);
                 vec![format!(
                     "An interrupted operation on \"{name}\" could not be finished: {why}"
                 )]

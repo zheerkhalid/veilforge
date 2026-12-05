@@ -62,10 +62,10 @@ fn hides(mode: Mode, ask_hidden: bool) -> bool {
     matches!(mode, Mode::Hide) || (matches!(mode, Mode::Ask) && ask_hidden)
 }
 
-const CARD_H: f32 = 98.0;
+pub(super) const CARD_H: f32 = 98.0;
 
 /// Icon, title and one sentence for each mode's card.
-fn mode_text(mode: Mode) -> (Icon, &'static str, &'static str) {
+pub(super) fn mode_text(mode: Mode) -> (Icon, &'static str, &'static str) {
     match mode {
         Mode::Hide => (
             Icon::HIDE,
@@ -340,7 +340,7 @@ impl ProtectDlg {
 
     /// One of the six choices. Returns true when clicked.
     #[allow(clippy::too_many_arguments)]
-    fn mode_card(
+    pub(super) fn mode_card(
         ui: &mut Ui,
         width: f32,
         icon: Icon,

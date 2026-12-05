@@ -3,10 +3,13 @@
 //! The real engine runs them on a worker thread ([`run`]); the demo runs the
 //! same operations on invented data in memory (`crate::demo`).
 
+use crate::engine::change::{Changed, ModeChange, OpenItems};
 use crate::engine::{Error, Health, Progress, ProtectOptions, Vault};
 use crate::model::{Item, State};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 /// What the window shows: a copy of the map plus what the disk says right now.
@@ -114,6 +117,21 @@ pub enum Op {
         path: PathBuf,
         password: Zeroizing<String>,
     },
+    /// Changes how these items are protected, one after the other. (1.3)
+    ChangeMode {
+        ids: Vec<String>,
+        change: ModeChange,
+        open: OpenItems,
+        /// Set by "Stop after this item"; looked at between items.
+        cancel: Arc<AtomicBool>,
+    },
+    /// Changes the mode of a pattern rule and of every item it found. (1.3)
+    ChangeRuleMode {
+        rule: String,
+        change: ModeChange,
+        open: OpenItems,
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,9 +153,20 @@ pub enum OpKind {
     ClearTraces,
     Export,
     Import,
+    ChangeMode,
 }
 
 impl Op {
+    /// The "stop" flag of an operation that can be stopped between items.
+    pub fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+        match self {
+            Op::ChangeMode { cancel, .. } | Op::ChangeRuleMode { cancel, .. } => {
+                Some(cancel.clone())
+            }
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> OpKind {
         match self {
             Op::Protect(..) => OpKind::Protect,
@@ -157,6 +186,7 @@ impl Op {
             Op::ClearTraces(_) => OpKind::ClearTraces,
             Op::Export { .. } => OpKind::Export,
             Op::Import { .. } => OpKind::Import,
+            Op::ChangeMode { .. } | Op::ChangeRuleMode { .. } => OpKind::ChangeMode,
         }
     }
 }
@@ -181,6 +211,7 @@ impl OpKind {
             OpKind::ClearTraces => "Clearing traces",
             OpKind::Export => "Exporting the list",
             OpKind::Import => "Importing a list",
+            OpKind::ChangeMode => "Changing how items are protected",
         }
     }
 
@@ -195,6 +226,7 @@ impl OpKind {
             OpKind::Repair => "Repair results",
             OpKind::AddRule | OpKind::Rescan => "Pattern results",
             OpKind::RemoveRule => "Unlock results",
+            OpKind::ChangeMode => "Change of protection",
             _ => "Results",
         }
     }
@@ -243,6 +275,7 @@ impl OpKind {
                 n => format!("{n} traces of protected items were removed."),
             },
             OpKind::Export => "The list was exported. Keep the file somewhere safe.".to_string(),
+            OpKind::ChangeMode => format!("{items} now protected the new way."),
             OpKind::Import => {
                 if n == 0 {
                     "The file had nothing that is not in the list already.".to_string()
@@ -603,8 +636,68 @@ pub fn run(vault: &mut Vault, op: Op, progress: &mut dyn FnMut(Progress)) -> Out
                 Err(e) => out.fatal = Some(e),
             }
         }
+        Op::ChangeMode {
+            ids,
+            change,
+            open,
+            cancel,
+        } => {
+            let results = vault.change_many(&ids, &change, open, Some(&cancel), progress);
+            change_lines(vault, &mut out, &ids, results, &change);
+        }
+        Op::ChangeRuleMode {
+            rule,
+            change,
+            open,
+            cancel,
+        } => {
+            let ids: Vec<String> = vault
+                .items()
+                .iter()
+                .filter(|i| i.rule.as_deref() == Some(rule.as_str()))
+                .map(|i| i.id.clone())
+                .collect();
+            match vault.change_rule_mode(&rule, &change, open, Some(&cancel), progress) {
+                Ok(results) => change_lines(vault, &mut out, &ids, results, &change),
+                Err(e) => out.fatal = Some(e),
+            }
+        }
     }
     out
+}
+
+/// One line per item of a change of mode; items not reached because the
+/// user stopped are listed as left alone.
+pub fn change_lines(
+    vault: &Vault,
+    out: &mut Outcome,
+    ids: &[String],
+    results: Vec<(String, crate::engine::Result<Changed>)>,
+    change: &ModeChange,
+) {
+    for (id, r) in &results {
+        out.lines.push(Line {
+            name: name_of(vault, id),
+            result: r.clone().map(|c| c.text(change)),
+            path: None,
+        });
+    }
+    for id in ids.iter().skip(results.len()) {
+        out.lines
+            .push(Line::ok(name_of(vault, id), STOPPED_TEXT.to_string()));
+    }
+    out.count = results
+        .iter()
+        .filter(|(_, r)| matches!(r, Ok(Changed::Switched { .. })))
+        .count();
+}
+
+/// The report line of an item the change did not reach.
+pub const STOPPED_TEXT: &str = "Not changed: stopped before its turn. It keeps its old mode.";
+
+/// Whether the user asked to stop (for the report).
+pub fn stopped(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::SeqCst)
 }
 
 /// Protects what the pattern rules find now, one line per new match.

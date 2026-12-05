@@ -205,6 +205,7 @@ impl Main {
         let ctx = ui.ctx().clone();
         let (mut add, mut rescan) = (false, false);
         let mut remove: Option<(String, String, usize)> = None;
+        let mut change: Option<(String, String)> = None;
         super::list::page_header(
             ui,
             "Patterns",
@@ -263,6 +264,12 @@ impl Main {
                                         if widgets::ghost_button(ui, "Remove…").clicked() {
                                             remove = Some((rule.id.clone(), rule.summary(), count));
                                         }
+                                        if widgets::ghost_button(ui, "Change mode…")
+                                            .on_hover_text("Protect new matches and the items it found another way")
+                                            .clicked()
+                                        {
+                                            change = Some((rule.id.clone(), rule.summary()));
+                                        }
                                     },
                                 );
                             });
@@ -300,6 +307,13 @@ impl Main {
         }
         if rescan {
             self.start(&ctx, sh, Op::Rescan);
+        }
+        if let Some((id, summary)) = change {
+            self.dialog = Some(Dialog::ChangeMode(Box::new(super::change::ChangeDlg::new(
+                super::change::Target::Rule { id, summary },
+                &self.snap,
+                crate::engine::safety::Special::real(&sh.env),
+            ))));
         }
         if let Some((id, summary, items)) = remove {
             self.dialog = Some(Dialog::RemoveRule { id, summary, items });

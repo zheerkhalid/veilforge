@@ -256,6 +256,119 @@ impl Main {
         });
     }
 
+    /// The items an action from the keyboard works on: the ticked ones, or
+    /// else the one whose details are shown.
+    pub(super) fn acting_on(&self) -> Vec<String> {
+        if !self.checked.is_empty() {
+            // In list order, so that the report reads like the list.
+            self.visible_items()
+                .iter()
+                .map(|i| i.id.clone())
+                .filter(|id| self.checked.contains(id))
+                .chain(
+                    self.snap
+                        .items
+                        .iter()
+                        .filter(|i| self.checked.contains(&i.id))
+                        .map(|i| i.id.clone()),
+                )
+                .fold(Vec::new(), |mut v, id| {
+                    if !v.contains(&id) {
+                        v.push(id);
+                    }
+                    v
+                })
+        } else {
+            self.selected.iter().cloned().collect()
+        }
+    }
+
+    /// Ticks every item the search and the filter show (Ctrl+A).
+    pub(super) fn select_all_shown(&mut self) {
+        for i in self.visible_items() {
+            self.checked.insert(i.id.clone());
+        }
+    }
+
+    /// Ticks exactly the items for which `keep` is true.
+    fn select_where(&mut self, keep: impl Fn(&Item) -> bool) {
+        self.checked = self
+            .snap
+            .items
+            .iter()
+            .filter(|i| keep(i))
+            .map(|i| i.id.clone())
+            .collect();
+    }
+
+    /// Opens "Change mode" for these items (needs VeilForge unlocked, which
+    /// it is whenever this window shows the list).
+    pub(super) fn ask_change_mode(&mut self, sh: &mut Shared, ids: Vec<String>) {
+        if ids.is_empty() {
+            sh.toast(
+                "Select items first: tick them, or Ctrl+click and Shift+click rows.",
+                false,
+            );
+            return;
+        }
+        self.dialog = Some(Dialog::ChangeMode(Box::new(
+            super::change::ChangeDlg::new(
+                super::change::Target::Items(ids),
+                &self.snap,
+                crate::engine::safety::Special::real(&sh.env),
+            ),
+        )));
+    }
+
+    /// A row was clicked: Ctrl ticks or unticks it, Shift ticks the rows from
+    /// the last clicked one, a plain click shows its details.
+    fn row_clicked(&mut self, id: String, modifiers: egui::Modifiers, visible: &[Item]) {
+        if modifiers.shift {
+            let at = |x: &str| visible.iter().position(|i| i.id == x);
+            let from = self.anchor.as_deref().and_then(at).or_else(|| {
+                self.selected.as_deref().and_then(at)
+            });
+            match (from, at(&id)) {
+                (Some(a), Some(b)) => {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    if !modifiers.command {
+                        self.checked.clear();
+                    }
+                    for i in &visible[lo..=hi] {
+                        self.checked.insert(i.id.clone());
+                    }
+                }
+                _ => {
+                    self.checked.insert(id.clone());
+                    self.anchor = Some(id);
+                }
+            }
+            return;
+        }
+        if modifiers.command {
+            // The row whose details are open joins the selection first.
+            if self.checked.is_empty() {
+                if let Some(sel) = self.selected.clone() {
+                    if sel != id {
+                        self.checked.insert(sel);
+                    }
+                }
+            }
+            if !self.checked.remove(&id) {
+                self.checked.insert(id.clone());
+            }
+            self.anchor = Some(id);
+            return;
+        }
+        self.selected = if self.selected.as_deref() == Some(id.as_str()) {
+            None
+        } else {
+            Some(id.clone())
+        };
+        self.anchor = Some(id);
+        self.group_edit = None;
+    }
+
     pub(super) fn ask_group(&mut self, ids: Vec<String>) {
         let current = match ids.as_slice() {
             [one] => self.snap.item(one).map(|i| i.group.clone()),
@@ -449,6 +562,7 @@ impl Main {
                 {
                     self.filter = Filter::Open;
                 }
+                self.select_menu(ui);
             });
         });
         ui.add_space(2.0);
@@ -638,17 +752,27 @@ impl Main {
                                 let entries: &[(u8, &str)] = match state {
                                     State::Locked => &[
                                         (0, "Unlock temporarily"),
+                                        (7, "Open in File Explorer\tCtrl+E"),
+                                        (6, "Change mode…\tCtrl+M"),
                                         (2, "Unlock permanently…"),
                                         (4, "Set group…"),
                                         (5, "Show details"),
                                     ],
                                     State::Open => &[
                                         (1, "Lock again"),
+                                        (7, "Open in File Explorer\tCtrl+E"),
+                                        (6, "Change mode…\tCtrl+M"),
                                         (2, "Unlock permanently…"),
                                         (4, "Set group…"),
                                         (5, "Show details"),
                                     ],
-                                    State::Missing | State::Tampered => &[
+                                    State::Tampered => &[
+                                        (3, "Repair"),
+                                        (6, "Change mode…\tCtrl+M"),
+                                        (2, "Unlock permanently…"),
+                                        (5, "Show details"),
+                                    ],
+                                    State::Missing => &[
                                         (3, "Repair"),
                                         (2, "Unlock permanently…"),
                                         (5, "Show details"),
@@ -665,16 +789,13 @@ impl Main {
                     });
                 if let Some(id) = toggled {
                     if !self.checked.remove(&id) {
-                        self.checked.insert(id);
+                        self.checked.insert(id.clone());
                     }
+                    self.anchor = Some(id);
                 }
                 if let Some(id) = clicked {
-                    self.selected = if self.selected.as_deref() == Some(id.as_str()) {
-                        None
-                    } else {
-                        Some(id)
-                    };
-                    self.group_edit = None;
+                    let modifiers = ui.input(|i| i.modifiers);
+                    self.row_clicked(id, modifiers, &visible);
                 }
             });
         if let Some(id) = quick {
@@ -687,6 +808,16 @@ impl Main {
                 2 => self.ask_release(&ctx, sh, vec![id]),
                 3 => self.start(&ctx, sh, Op::Repair(vec![id])),
                 4 => self.ask_group(vec![id]),
+                6 => {
+                    // On a ticked row: every ticked item. Otherwise this one.
+                    let ids = if self.checked.contains(&id) {
+                        self.acting_on()
+                    } else {
+                        vec![id]
+                    };
+                    self.ask_change_mode(sh, ids);
+                }
+                7 => self.reveal_item(&ctx, sh, &id),
                 _ => {
                     self.selected = Some(id);
                     self.group_edit = None;
@@ -699,6 +830,66 @@ impl Main {
             ui.add_space(6.0);
             self.batch_bar(ui, sh, &visible);
         }
+    }
+
+    /// "Select": all shown, by protection, by group, the open ones, none.
+    fn select_menu(&mut self, ui: &mut Ui) {
+        let modes: Vec<Mode> = Mode::ALL
+            .into_iter()
+            .filter(|m| self.snap.items.iter().any(|i| i.mode == *m))
+            .collect();
+        let groups = self.snap.groups.clone();
+        ui.menu_button(Icon::DONE.with("Select"), |ui| {
+            ui.set_min_width(220.0);
+            if ui.button("Everything shown\tCtrl+A").clicked() {
+                self.select_all_shown();
+                ui.close_menu();
+            }
+            ui.menu_button("By protection", |ui| {
+                for m in &modes {
+                    let n = self.snap.items.iter().filter(|i| i.mode == *m).count();
+                    if ui.button(format!("{} ({n})", m.title())).clicked() {
+                        let m = *m;
+                        self.select_where(|i| i.mode == m);
+                        ui.close_menu();
+                    }
+                }
+            });
+            if !groups.is_empty() {
+                ui.menu_button("By group", |ui| {
+                    for g in &groups {
+                        let n = self.snap.items.iter().filter(|i| &i.group == g).count();
+                        if ui.button(format!("{g} ({n})")).clicked() {
+                            self.select_where(|i| &i.group == g);
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+            if ui.button("Open for now").clicked() {
+                let open: Vec<String> = self
+                    .snap
+                    .items
+                    .iter()
+                    .filter(|i| self.state_of(&i.id) == State::Open)
+                    .map(|i| i.id.clone())
+                    .collect();
+                self.checked = open.into_iter().collect();
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("None\tEsc").clicked() {
+                self.checked.clear();
+                ui.close_menu();
+            }
+            ui.label(
+                RichText::new("Ctrl+click adds a row, Shift+click a range.")
+                    .size(12.0)
+                    .color(pal(ui).faint),
+            );
+        })
+        .response
+        .on_hover_text("Select several items: all shown, by protection or by group");
     }
 
     fn batch_bar(&mut self, ui: &mut Ui, sh: &mut Shared, visible: &[Item]) {
@@ -760,6 +951,12 @@ impl Main {
                         if widgets::ghost_button(ui, "Set group").clicked() {
                             action = 4;
                         }
+                        if widgets::ghost_button(ui, "Change mode…")
+                            .on_hover_text("Protect the selected items another way (Ctrl+M)")
+                            .clicked()
+                        {
+                            action = 6;
+                        }
                         if widgets::ghost_button_enabled(ui, "Lock again", !open.is_empty())
                             .on_disabled_hover_text("None of the selected items is open")
                             .clicked()
@@ -781,6 +978,10 @@ impl Main {
             3 => self.ask_release(&ctx, sh, ids),
             4 => self.ask_group(ids),
             5 => self.checked.clear(),
+            6 => {
+                let ids = self.acting_on();
+                self.ask_change_mode(sh, ids);
+            }
             _ => {}
         }
     }
@@ -1089,6 +1290,25 @@ impl Main {
                     }
                 }
             }
+            if state != State::Missing {
+                let reachable = super::reveal::accessible(&item, state);
+                if widgets::ghost_button(ui, &Icon::FOLDER_OPEN.with("Open in File Explorer"))
+                    .on_hover_text(if reachable {
+                        "Open it in File Explorer (Ctrl+E)"
+                    } else {
+                        "It is locked: VeilForge offers to unlock it for now first (Ctrl+E)"
+                    })
+                    .clicked()
+                {
+                    action = 5;
+                }
+                if widgets::ghost_button(ui, "Change mode…")
+                    .on_hover_text("Protect it another way, without taking it off the list (Ctrl+M)")
+                    .clicked()
+                {
+                    action = 6;
+                }
+            }
             if widgets::ghost_button(ui, "Unlock permanently")
                 .on_hover_text("Stop protecting it and restore everything exactly as it was")
                 .clicked()
@@ -1243,6 +1463,8 @@ impl Main {
             2 => self.start(&ctx, sh, Op::Relock(vec![item.id])),
             3 => self.start(&ctx, sh, Op::Repair(vec![item.id])),
             4 => self.ask_release(&ctx, sh, vec![item.id]),
+            5 => self.reveal_item(&ctx, sh, &item.id),
+            6 => self.ask_change_mode(sh, vec![item.id]),
             _ => {}
         }
     }
@@ -1342,6 +1564,10 @@ mod tests {
                 let op = match action {
                     ConfirmAction::Release(ids) => Op::Release(ids),
                     ConfirmAction::OpenTemp(ids) => Op::OpenTemp(ids),
+                    ConfirmAction::OpenTempAndReveal(id) => {
+                        main.pending_reveal = Some(id.clone());
+                        Op::OpenTemp(vec![id])
+                    }
                 };
                 main.start(ctx, sh, op);
             }
@@ -1505,6 +1731,137 @@ mod tests {
         let hold = sandbox.path().join("hold");
         let left: Vec<_> = walk(&hold);
         assert!(left.is_empty(), "left in the holding folder: {left:?}");
+    }
+
+    #[test]
+    fn change_mode_from_the_window_and_explorer_only_on_request() {
+        use crate::engine::change::OpenItems;
+        let sandbox = SandboxGuard::new("buttons-change");
+        let env = Env::sandbox(sandbox.path());
+        let work = sandbox.path().join("work");
+        std::fs::create_dir_all(work.join("Folder")).unwrap();
+        std::fs::write(work.join("Folder").join("in.txt"), b"in").unwrap();
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(work.join(n), n.as_bytes()).unwrap();
+        }
+        let (mut sh, rx) = Shared::for_test(env.clone());
+        let (launcher, launched) = super::super::reveal::Launcher::fake();
+        sh.launcher = launcher;
+        let ctx = egui::Context::default();
+        let vault = Vault::create(env.clone(), PW).unwrap();
+        let mut main = Main::new(Snapshot::of(&vault), None);
+        *sh.core.lock_vault() = Some(vault);
+        sh.core
+            .ui_locked
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let plan: Vec<_> = ["a.txt", "b.txt", "c.txt", "Folder"]
+            .iter()
+            .map(|n| (work.join(n), crate::engine::ProtectOptions::default()))
+            .collect();
+        main.start(&ctx, &mut sh, Op::Protect(plan, None));
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert_eq!(main.snap.items.len(), 4);
+        let ids: Vec<String> = ["a.txt", "b.txt", "c.txt", "Folder"]
+            .iter()
+            .map(|n| id_of(&main, n))
+            .collect();
+
+        // Selecting: a plain click shows details, Ctrl+click ticks, Shift+click a range.
+        main.sort = (super::SortCol::Name, true);
+        let visible = main.visible_items();
+        let order: Vec<String> = visible.iter().map(|i| i.name.clone()).collect();
+        assert_eq!(order, vec!["a.txt", "b.txt", "c.txt", "Folder"]);
+        main.row_clicked(ids[0].clone(), egui::Modifiers::NONE, &visible);
+        assert_eq!(main.selected.as_deref(), Some(ids[0].as_str()));
+        main.row_clicked(ids[1].clone(), egui::Modifiers::COMMAND, &visible);
+        assert_eq!(main.checked.len(), 2, "the shown one joins");
+        main.row_clicked(ids[3].clone(), egui::Modifiers::SHIFT, &visible);
+        assert_eq!(main.checked.len(), 3, "b to Folder");
+        assert!(!main.checked.contains(&ids[0]));
+        main.select_all_shown();
+        assert_eq!(main.checked.len(), 4);
+        main.select_where(|i| i.kind == crate::model::Kind::Folder);
+        assert_eq!(main.checked.len(), 1);
+
+        // "Change mode…" on a, b and c: to Read only.
+        main.checked = ids[..3].iter().cloned().collect();
+        let picked = main.acting_on();
+        assert_eq!(picked, ids[..3].to_vec());
+        main.ask_change_mode(&mut sh, picked);
+        let op = match main.dialog.take() {
+            Some(Dialog::ChangeMode(mut dlg)) => {
+                dlg.mode = Mode::ReadOnly;
+                assert_eq!(dlg.count(&main.snap), 3);
+                assert!(dlg.summary(&main.snap).starts_with("3 items: 3 Hide and lock → Read only"));
+                dlg.op()
+            }
+            _ => panic!("the change dialog is open"),
+        };
+        main.start(&ctx, &mut sh, op);
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert!(matches!(main.dialog, Some(Dialog::Results(_))), "a report");
+        main.dialog = None;
+        for id in &ids[..3] {
+            let it = main.snap.item(id).expect("same id");
+            assert_eq!(it.mode, Mode::ReadOnly);
+            assert_eq!(main.state_of(id), State::Locked);
+        }
+        assert_eq!(std::fs::read(work.join("a.txt")).unwrap(), b"a.txt");
+
+        // "Stop": nothing after the flag is changed.
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        main.start(
+            &ctx,
+            &mut sh,
+            Op::ChangeMode {
+                ids: ids[..3].to_vec(),
+                change: crate::engine::change::ModeChange::to(Mode::Lock),
+                open: OpenItems::Skip,
+                cancel,
+            },
+        );
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert!(ids[..3]
+            .iter()
+            .all(|id| main.snap.item(id).unwrap().mode == Mode::ReadOnly));
+        main.dialog = None;
+
+        // Unlocking never opens File Explorer.
+        main.start(&ctx, &mut sh, Op::OpenTemp(vec![ids[3].clone()]));
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert_eq!(main.state_of(&ids[3]), State::Open);
+        main.start(&ctx, &mut sh, Op::Relock(vec![ids[3].clone()]));
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert!(launched.lock().unwrap().is_empty(), "nothing opened by unlocking");
+
+        // "Open in File Explorer" on a read-only file: opened at once, selected.
+        main.reveal_item(&ctx, &mut sh, &ids[0]);
+        assert!(main.dialog.is_none());
+        assert_eq!(
+            launched.lock().unwrap().as_slice(),
+            &[(work.join("a.txt"), false)]
+        );
+        // On a hidden folder: asks to unlock for now first, then opens the folder.
+        main.reveal_item(&ctx, &mut sh, &ids[3]);
+        assert!(matches!(
+            main.dialog,
+            Some(Dialog::Confirm { action: ConfirmAction::OpenTempAndReveal(_), .. })
+        ));
+        assert_eq!(launched.lock().unwrap().len(), 1, "not before the unlock");
+        confirm(&mut main, &mut sh, &ctx);
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert_eq!(main.state_of(&ids[3]), State::Open);
+        assert_eq!(
+            launched.lock().unwrap().last().unwrap(),
+            &(work.join("Folder"), true)
+        );
+        assert!(main.pending_reveal.is_none());
+
+        main.start(&ctx, &mut sh, Op::PanicRestore(zeroize::Zeroizing::new(PW.to_string())));
+        pump(&mut main, &mut sh, &ctx, &rx, idle);
+        assert!(main.snap.items.is_empty());
+        assert_eq!(std::fs::read(work.join("Folder").join("in.txt")).unwrap(), b"in");
+        assert_eq!(launched.lock().unwrap().len(), 2, "restoring opened nothing either");
     }
 
     /// Every file below `dir` (folders that cannot be listed count as a file).

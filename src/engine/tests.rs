@@ -2592,3 +2592,7 @@ fn rescan_leaves_matches_inside_protected_items_alone() {
     assert_eq!(std::fs::read(inner.join("inside.docx")).unwrap(), b"in");
     assert_eq!(std::fs::read(docs.join("outside.docx")).unwrap(), b"out");
 }
+
+// Changing the mode of protected items (1.3).
+#[path = "tests_change.rs"]
+mod change;

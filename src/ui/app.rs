@@ -445,6 +445,8 @@ pub struct Shared {
     pub has_sys: bool,
     /// Not the demo and not a test sandbox: the registry may be changed.
     pub real_system: bool,
+    /// Starts File Explorer for "Open in File Explorer" (a fake in tests).
+    pub launcher: super::reveal::Launcher,
 }
 
 impl Shared {
@@ -549,8 +551,6 @@ impl Shared {
     pub(super) fn for_test(env: Env) -> (Shared, Receiver<Msg>) {
         let (tx, rx) = channel();
         let settings = Settings {
-            // Never open File Explorer windows from a test.
-            open_after_unlock: false,
             ..Default::default()
         };
         let shared = Shared {
@@ -572,6 +572,8 @@ impl Shared {
             startup_on: false,
             has_sys: false,
             real_system: false,
+            // Never open File Explorer windows from a test.
+            launcher: super::reveal::Launcher::fake().0,
         };
         (shared, rx)
     }
@@ -817,6 +819,7 @@ impl App {
             startup_on: real_system && sys::startup_enabled(sys::RUN_KEY),
             has_sys,
             real_system,
+            launcher: super::reveal::Launcher::Real,
         };
 
         let view = options.view.clone().unwrap_or_default();

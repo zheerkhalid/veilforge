@@ -139,6 +139,23 @@ pub fn reveal_in_explorer(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// "Open in File Explorer" (1.3): a folder is opened itself, a file is
+/// shown selected in its folder. Only ever called for an explicit click.
+pub fn open_in_explorer(path: &std::path::Path, folder: bool) -> Result<(), String> {
+    let text = path.to_string_lossy();
+    if text.contains('"') {
+        return Err("That path contains characters that are not allowed.".into());
+    }
+    if !path.exists() {
+        return Err("It is not at its place right now.".into());
+    }
+    if folder {
+        shell_execute("open", "explorer.exe", &format!("\"{text}\""))
+    } else {
+        shell_execute("open", "explorer.exe", &format!("/select,\"{text}\""))
+    }
+}
+
 /// Opens a web page that VeilForge itself just saved (the emergency sheet) in
 /// the default browser, so it can be printed. Only `.html` files are opened.
 pub fn open_saved_page(path: &std::path::Path) -> Result<(), String> {

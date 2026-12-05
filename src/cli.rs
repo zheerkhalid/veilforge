@@ -16,7 +16,7 @@ The window
   VeilForge.exe --demo               show invented data; nothing on this PC is read or changed
   VeilForge.exe --screenshot <png>   render the window (1280x800) to a PNG and exit
         [--view welcome|unlock|locked-open|main|notice|details|kurdish|selection|protect|
-                protect-mode|patterns|pattern|prompt|health|panic|settings|
+                protect-mode|change-mode|patterns|pattern|prompt|health|panic|settings|
                 settings-tools|settings-log|about|empty]
         [--light]
 
@@ -28,6 +28,15 @@ they read it from the first line of standard input instead. It is never an argum
         [--shallow]                  invisible: leave what is inside a folder as it is
   VeilForge.exe --protect <folder>... --mask \"*.docx; report-*.pdf\" [--subfolders] [--mode <mode>]
                                      protect what matches, now and on every rescan
+  VeilForge.exe --change-mode <path>... --mode <mode>
+  VeilForge.exe --change-mode --all | --group <name> | --from-mode <mode> --mode <mode>
+                                     protect items already in the list another way; they keep
+                                     their place in the list, group and date. --from-mode and
+                                     --group can be combined to narrow --all.
+        [--locked] [--shallow] [--no-scramble]   options of the new mode, as for --protect
+        [--lock-open]                lock items that are open for now first (otherwise skipped)
+  VeilForge.exe --change-mode --pattern <folder> --mode <mode>
+                                     change a pattern's mode and every item it found
   VeilForge.exe --unlock <path>... --for-good
                                      unlock for good and put back exactly as it was
   VeilForge.exe --list               every protected item: mode, state, original path

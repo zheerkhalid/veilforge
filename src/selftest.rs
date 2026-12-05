@@ -2,7 +2,7 @@
 //!
 //! Everything it touches is created here: one folder under the system temp
 //! folder holding invented files, the map and the holding folder (a sandbox
-//! [`Env`], so no `VeilForge.sys` is created at a volume root). It is removed
+//! [`Env`], so no holding folder is created at a volume root). It is removed
 //! again at the end, also when a step fails.
 
 use crate::cli;
@@ -181,6 +181,61 @@ fn steps(root: &Path, log: &mut Vec<String>) -> Result<(), String> {
         "ok  hide mode with scrambled names: not found by a recursive walk, identical after restore"
             .into(),
     );
+
+    // 4b. Read only, block programs, invisible (1.2): the item stays in place.
+    let id = vault
+        .protect(&tree, &ProtectOptions::mode(Mode::ReadOnly), &mut |_| {})
+        .map_err(err)?;
+    check(
+        std::fs::read(tree.join("Plan one.txt")).ok().as_deref() == Some(b"plan one".as_slice()),
+        "read only: still readable",
+    )?;
+    check(
+        std::fs::write(tree.join("Plan one.txt"), b"changed").is_err()
+            && std::fs::write(tree.join("new.txt"), b"x").is_err()
+            && std::fs::remove_file(tree.join("Plan one.txt")).is_err(),
+        "read only: cannot be changed, added to or deleted",
+    )?;
+    vault.release(&id, &mut |_| {}).map_err(err)?;
+    check(snapshot(&tree) == before_tree, "read only: identical after restore")?;
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let tool = tree.join("tool.exe");
+    std::fs::copy(Path::new(&windir).join(r"System32\cmd.exe"), &tool)
+        .map_err(|e| e.to_string())?;
+    let run = |p: &Path| {
+        std::process::Command::new(p)
+            .args(["/d", "/c", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok()
+    };
+    let id = vault
+        .protect(&tree, &ProtectOptions::mode(Mode::NoRun), &mut |_| {})
+        .map_err(err)?;
+    check(!run(&tool), "block programs: a program inside cannot start")?;
+    check(
+        std::fs::read(tree.join("Plan one.txt")).is_ok(),
+        "block programs: other files stay usable",
+    )?;
+    vault.release(&id, &mut |_| {}).map_err(err)?;
+    check(run(&tool), "block programs: the program starts again afterwards")?;
+    std::fs::remove_file(&tool).map_err(|e| e.to_string())?;
+    let id = vault
+        .protect(&tree, &ProtectOptions::mode(Mode::Invisible), &mut |_| {})
+        .map_err(err)?;
+    let attrs = std::os::windows::fs::MetadataExt::file_attributes(
+        &std::fs::metadata(&tree).map_err(|e| e.to_string())?,
+    );
+    check(
+        attrs & engine::INVISIBLE_ATTRS == engine::INVISIBLE_ATTRS
+            && std::fs::read(tree.join("Plan one.txt")).is_ok(),
+        "invisible: marked hidden + system, still usable by its path",
+    )?;
+    vault.release(&id, &mut |_| {}).map_err(err)?;
+    check(snapshot(&tree) == before_tree, "invisible: identical after restore")?;
+    log.push("ok  read only, block programs, invisible: enforced, identical after restore".into());
 
     // 5. Ask on open: stand-in shortcut, opened through the command-line flow.
     let options = ProtectOptions {

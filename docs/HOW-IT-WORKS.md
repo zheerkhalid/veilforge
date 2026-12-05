@@ -4,7 +4,10 @@ VeilForge makes files and folders inaccessible or unfindable **for the Windows
 that is running**, using ordinary NTFS features. It does **not** encrypt
 anything. Read the limits below before you rely on it.
 
-## The three modes
+## The six modes
+
+**Hide and lock** (the usual choice) is described under "Hide" below. The
+other five are for when an item has to stay where it is.
 
 **Lock (visible, no access).** The item stays where it is. VeilForge saves its
 permissions, then replaces them with a protected permission list (one that no
@@ -16,9 +19,11 @@ would otherwise let a program open a file deep inside by its full path. The
 owner is not changed. Opening, listing, copying or deleting the item gives
 "Access is denied".
 
-**Hide.** The item is moved into a holding folder on the same drive
-(`<drive>\VeilForge.sys\`, or a per-user folder on the same drive if the drive
-root cannot be written) and renamed to a random name without an extension. The
+**Hide (shown as "Hide and lock").** The item is moved into a holding folder
+on the same drive (`<drive>\$Store\`, or a per-user folder on the same drive
+if the drive root cannot be written; versions before 1.2 used
+`<drive>\VeilForge.sys\`, which is still found and used for what is already
+in it) and renamed to a random name without an extension. The
 move is a rename on the same drive: instant, no copy, the content is never
 rewritten. The holding folder is access-denied, hidden + system, and excluded
 from Windows indexing. Explorer, Explorer search, the Windows index and tools
@@ -39,6 +44,107 @@ program and locks it again when that program exits or the folder window is
 closed, after the idle time, when Windows locks, sleeps or you sign out, or
 when you choose "Lock now" from the tray icon. The shortcut necessarily shows
 the original name: that is the purpose of this mode.
+
+**Read only.** The item stays where it is and can be opened, listed and
+copied, but not changed. VeilForge keeps the item's own permissions and puts
+one "deny Everyone" entry in front of them for: writing, appending, adding
+files or folders, changing attributes and extended attributes, deleting and
+deleting what is inside. On a folder the entry is inherited, and every file
+and folder already inside gets it too (on top of its own permissions, which
+are recorded first). The read-only attribute is also set on the item itself.
+Programs that save by writing a new file and renaming it cannot save there
+either; that is the point.
+
+**Block programs.** The same technique with one right only: "execute". Windows
+checks that right before it starts a program or loads a library from a file,
+so programs inside the item cannot start, while everything can be read,
+written and deleted as usual. On a folder the entry is "inherit only": it
+reaches every file inside, including files added later, but not the folders
+themselves (on a folder, "execute" means "pass through", which must keep
+working). Scripts are a limit: a `.bat`, `.ps1` or `.vbs` file is *read* by an
+interpreter that lives elsewhere, so it still runs; only real programs and
+libraries are stopped.
+
+**Invisible.** The item stays where it is with all its permissions and is
+marked hidden + system + not content-indexed (with "also everything inside",
+every file and folder in it as well; the old attribute bits are recorded and
+put back exactly). File Explorer leaves it out unless someone switches on
+"show protected operating system files", Windows Search leaves it out of the
+index, and every program can still open it by its path. This is much weaker
+than Hide and lock: the name is on the disk where it always was, `dir /a`
+shows it, and so does any tool that lists everything. Use it for things that
+programs need to keep using.
+
+Unlocking any of these modes puts back the recorded permissions and attribute
+bits of the item and of everything inside, and the dates. A file that was
+added inside while it was protected loses the inherited entry again.
+
+## Patterns
+
+A pattern protects everything in one folder (and, if you like, the folders
+inside it) whose name matches, for example `*.docx; report-*.pdf`. `*` stands
+for any characters and `?` for one; upper and lower case do not matter. Every
+match becomes an ordinary item in the list, so it can be opened, locked again
+and restored like any other. VeilForge looks for new matches each time it is
+unlocked, when you choose "Look again now", and with
+`VeilForge.exe --rescan`. It does not watch the folder while it is locked: a
+file that appears in between is protected at the next look, not the moment it
+appears. Unlocking one matched item for good keeps it out of later looks.
+"Ask on open" cannot be used for patterns (it would leave a shortcut per file).
+
+## Clearing traces
+
+When asked (a box in the Protect dialog, a setting, "Clear traces now", or
+`--clear-traces`), VeilForge removes the entries that point at a protected item
+from: the Recent items folder, Explorer's recent-documents list (only entries
+that belong to such a recent shortcut and carry the item's name), the paths
+typed into Explorer's address bar and the Run box history. Nothing else in
+those lists is touched. Jump lists (a program's recent files on its taskbar
+button) are kept by each program in one file that cannot be edited entry by
+entry, so they are only removed as a whole, and only if you switch that on.
+The thumbnail cache is not cleaned: Windows stores those pictures under
+numbers, not names, so the ones of a single item cannot be found, and emptying
+the whole cache would remove everybody's pictures.
+
+## Export and import
+
+"Export the list" writes the list of protected items and patterns (and, if you
+like, the settings) to one file, sealed with the master password the same way
+as the map. It is a backup of VeilForge's own records, not of your files.
+"Import" adds the entries of such a file that the list does not have yet;
+nothing on the disk is changed, and the health check then shows which of them
+are really on this PC.
+
+## The command line
+
+Everything the main window does to items can also be done from a console or a
+script: `--protect <path> [--mode hide|lock|ask|read-only|no-run|invisible]`,
+`--protect <folder> --mask "*.docx"`, `--unlock <path> --for-good`, `--list`,
+`--status`, `--lock-all`, `--rescan`, `--clear-traces`, `--export <file>`,
+`--import <file>` (see `VeilForge.exe --help`). The master password is never an
+argument, because other programs can read a process's arguments: it is asked
+for in the small password window, or read from the first line of standard
+input with `--password-stdin`. Wrong passwords there are noted in the
+wrong-password log like everywhere else.
+
+## Safe Mode
+
+Every mode is stored in the file system itself: permissions, attributes and
+the place of a hidden item are written on the disk, and nothing has to be
+running for them to apply. So they stay in force in Safe Mode, and before
+VeilForge has started after a reboot. This follows from how NTFS works; it was
+not tested by starting a PC in Safe Mode. What does need VeilForge running are
+the timers that lock "open for now" items again. And in Safe Mode, as always,
+an administrator can take ownership and change permissions.
+
+## Removing VeilForge
+
+The uninstaller first offers to put everything back (it asks for the master
+password). If that is cancelled or not everything could be restored, removing
+VeilForge anyway still needs the master password (`--uninstall-check`). This
+stops someone from simply uninstalling it to get at your items through the
+normal uninstaller. It does not stop someone who deletes the program files by
+hand; the items then simply stay protected until VeilForge is installed again.
 
 ## Locking again
 
@@ -105,11 +211,26 @@ power cut in the middle is finished or undone the next time the map is opened.
   content must stay secret from someone with physical or administrator access,
   use real encryption (BitLocker, an encrypted container) instead of, or in
   addition to, VeilForge.
-- **Traces of names elsewhere.** Hiding an item cannot remove what Windows and
-  other programs already noted: recent-files lists and jump lists, thumbnail
-  caches, the search index until it catches up, shortcuts, "open with" history,
-  program logs, the NTFS change journal, and your **backups** or File History,
-  which may still hold the item under its real name.
+- **Traces of names elsewhere.** "Clear traces" removes the entries in the
+  places listed above. It cannot remove what other places and programs noted:
+  thumbnail caches, jump lists (unless you let it remove them whole), the
+  search index until it catches up, "open with" history, program logs, the
+  NTFS change journal, and your **backups** or File History, which may still
+  hold the item under its real name.
+- **The holding folder can be seen.** With "show protected operating system
+  files" switched on, Explorer shows one entry `$Store` (or `VeilForge.sys`
+  from older versions) at the top of a drive that has hidden items. Its
+  content cannot be listed, and its name says nothing about what is inside or
+  which program made it, but that it exists is visible. Hiding it completely
+  would need a driver, which VeilForge does not have.
+- **No trusted programs.** Some commercial lockers let chosen programs (a
+  backup tool, say) reach protected items while everything else is refused.
+  That needs a file-system driver in the Windows kernel. VeilForge has no
+  driver, so it cannot make that distinction: protection applies to every
+  program alike. Unlock an item for now when a program needs it.
+- **No remote control.** VeilForge cannot be managed from a web browser or
+  another PC. Opening a network door into the tool that guards your files
+  would be a risk of its own, so that is left out on purpose.
 - **A locked item can still be renamed or moved.** Measured on NTFS: deleting
   a locked file or folder directly, overwriting it, and replacing it by
   renaming another file over it are all refused with "Access is denied". But

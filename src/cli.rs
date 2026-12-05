@@ -9,11 +9,45 @@ use std::sync::{Arc, Mutex};
 
 pub const USAGE: &str = "VeilForge
 
+The window
   VeilForge.exe                      open the program
   VeilForge.exe --lock <path>...     open the program and offer to protect these files or folders
+  VeilForge.exe --tray               start in the tray (what the start-with-Windows entry runs)
+  VeilForge.exe --demo               show invented data; nothing on this PC is read or changed
+  VeilForge.exe --screenshot <png>   render the window (1280x800) to a PNG and exit
+        [--view welcome|unlock|locked-open|main|notice|details|kurdish|selection|protect|
+                protect-mode|patterns|pattern|prompt|health|panic|settings|
+                settings-tools|settings-log|about|empty]
+        [--light]
+
+Commands (they ask for the master password in a small window; with --password-stdin
+they read it from the first line of standard input instead. It is never an argument.)
+  VeilForge.exe --protect <path>... [--mode <mode>] [--group <name>]
+        modes: hide (hide and lock, the default), lock, ask, read-only, no-run, invisible
+        [--locked]                   ask: lock in place underneath instead of hiding
+        [--shallow]                  invisible: leave what is inside a folder as it is
+  VeilForge.exe --protect <folder>... --mask \"*.docx; report-*.pdf\" [--subfolders] [--mode <mode>]
+                                     protect what matches, now and on every rescan
+  VeilForge.exe --unlock <path>... --for-good
+                                     unlock for good and put back exactly as it was
+  VeilForge.exe --list               every protected item: mode, state, original path
+  VeilForge.exe --status             how many items are locked, open, missing or changed
+  VeilForge.exe --lock-all           lock every item that is open for now (no password needed
+                                     while VeilForge is running: it is told to do it)
+  VeilForge.exe --rescan             protect new files that match a pattern
+  VeilForge.exe --clear-traces [--jump-lists]
+                                     remove recent-file entries that point at protected items
+  VeilForge.exe --export <file> [--with-settings]
+                                     write the list, sealed with the master password
+  VeilForge.exe --import <file>      add the entries of such a file to the list
+  VeilForge.exe --uninstall-check    for the uninstaller: ask for the master password
+  Exit codes: 0 done, 1 cancelled or wrong password, 2 some items failed,
+              3 command not understood, 4 nothing set up here or not found
+
+Other
   VeilForge.exe --open <id>          what a stand-in shortcut runs: ask for the master password,
                                      open the item, lock it again when it is closed
-  VeilForge.exe --unlock <path>      the same for a stand-in shortcut or a locked item's path
+  VeilForge.exe --unlock <path>      the same for a stand-in shortcut or a protected item's path
   VeilForge.exe --restore-all        panic restore: ask for the master password and put every
         [--uninstall]                protected item back exactly as it was
                                      exit code 0 = nothing is protected any more,
@@ -21,11 +55,6 @@ pub const USAGE: &str = "VeilForge
   VeilForge.exe --lock-now           lock everything now: tells the running VeilForge to protect
                                      every temporarily open item again and to lock itself
                                      exit code 0 = it was told, 1 = VeilForge is not running
-  VeilForge.exe --tray               start in the tray (what the start-with-Windows entry runs)
-  VeilForge.exe --demo               show invented data; nothing on this PC is read or changed
-  VeilForge.exe --screenshot <png>   render the window (1280x800) to a PNG and exit
-        [--view welcome|unlock|locked-open|main|notice|details|kurdish|selection|
-                protect|prompt|health|panic|settings|settings-log|about|empty] [--light]
   VeilForge.exe --selftest           protect, verify and restore invented files inside one temp
                                      folder with every mode; nothing else is touched";
 

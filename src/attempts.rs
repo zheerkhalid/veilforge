@@ -27,6 +27,8 @@ pub enum Place {
     Restore,
     /// "Change the master password".
     ChangePassword,
+    /// A command such as `VeilForge.exe --list` (1.2).
+    CommandLine,
 }
 
 impl Place {
@@ -36,6 +38,7 @@ impl Place {
             Place::StandIn => "at a protected item's password prompt",
             Place::Restore => "at \"Restore everything\"",
             Place::ChangePassword => "at \"Change the master password\"",
+            Place::CommandLine => "on the command line",
         }
     }
 }

@@ -34,11 +34,16 @@ pub struct ProtectDlg {
     /// `None`: every folder uses the engine's own default.
     scramble: Option<bool>,
     group: String,
+    /// Invisible: also mark everything inside folders.
+    pub deep: bool,
+    /// Clear traces of these items (recent files, Run box, typed paths) afterwards.
+    pub clear_traces: bool,
 }
 
 pub enum Choice {
     Cancel,
-    Protect(Vec<(PathBuf, ProtectOptions)>),
+    /// What to protect, and whether to clear traces afterwards.
+    Protect(Vec<(PathBuf, ProtectOptions)>, bool),
 }
 
 fn name_of(path: &Path) -> String {
@@ -57,6 +62,44 @@ fn hides(mode: Mode, ask_hidden: bool) -> bool {
     matches!(mode, Mode::Hide) || (matches!(mode, Mode::Ask) && ask_hidden)
 }
 
+const CARD_H: f32 = 98.0;
+
+/// Icon, title and one sentence for each mode's card.
+fn mode_text(mode: Mode) -> (Icon, &'static str, &'static str) {
+    match mode {
+        Mode::Hide => (
+            Icon::HIDE,
+            "Hide and lock",
+            "Leaves its folder and is locked. Search and \"show hidden files\" miss it.",
+        ),
+        Mode::Lock => (
+            Icon::LOCK,
+            "Lock",
+            "Stays where it is. Opening, copying or deleting it says \"access denied\".",
+        ),
+        Mode::Ask => (
+            Icon::KEY,
+            "Ask for password on open",
+            "A stand-in stays in place. Double-click it and type the password to open.",
+        ),
+        Mode::ReadOnly => (
+            Icon::DOCUMENT,
+            "Read only",
+            "Can be opened and copied, but nothing can be changed, added or deleted.",
+        ),
+        Mode::NoRun => (
+            Icon::SHIELD,
+            "Block programs",
+            "Everything stays usable, but programs inside cannot be started.",
+        ),
+        Mode::Invisible => (
+            Icon::VIEW,
+            "Invisible",
+            "Left out of Explorer and Search, but programs can still use it by its path.",
+        ),
+    }
+}
+
 impl ProtectDlg {
     pub fn new(paths: Vec<PathBuf>, settings: &Settings) -> ProtectDlg {
         let mut dlg = ProtectDlg {
@@ -65,6 +108,8 @@ impl ProtectDlg {
             ask_hidden: settings.ask_default_hidden,
             scramble: None,
             group: String::new(),
+            deep: true,
+            clear_traces: settings.clear_traces,
         };
         dlg.add(paths);
         dlg
@@ -107,9 +152,10 @@ impl ProtectDlg {
             .filter_map(|r| r.pre.as_ref())
     }
 
-    /// The mode a row really gets: drives without permissions can only hide.
+    /// The mode a row really gets: drives without permissions can only hide
+    /// (or make an item invisible, which needs no permissions).
     fn mode_for(&self, pre: &Precheck) -> Mode {
-        if pre.acl_supported {
+        if pre.acl_supported || !self.mode.uses_acl(self.ask_hidden) {
             self.mode
         } else {
             Mode::Hide
@@ -138,6 +184,8 @@ impl ProtectDlg {
                             && pre.kind == Kind::Folder
                             && self.scramble.unwrap_or(pre.scramble_default),
                         group: self.group.trim().to_string(),
+                        deep: self.deep,
+                        rule: None,
                     },
                 )
             })
@@ -153,7 +201,7 @@ impl ProtectDlg {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 // As many rows as the window has room for (the rest scrolls).
-                let room = (ui.ctx().screen_rect().height() - 540.0).clamp(96.0, 260.0);
+                let room = (ui.ctx().screen_rect().height() - 640.0).clamp(96.0, 240.0);
                 egui::ScrollArea::vertical()
                     .max_height(room)
                     .auto_shrink([false, true])
@@ -284,7 +332,8 @@ impl ProtectDlg {
             });
     }
 
-    /// One of the three big choices. Returns true when clicked.
+    /// One of the six choices. Returns true when clicked.
+    #[allow(clippy::too_many_arguments)]
     fn mode_card(
         ui: &mut Ui,
         width: f32,
@@ -293,10 +342,11 @@ impl ProtectDlg {
         text: &str,
         active: bool,
         enabled: bool,
+        tag: Option<&str>,
     ) -> bool {
         let p = pal(ui);
         let (rect, resp) = ui.allocate_exact_size(
-            vec2(width, 104.0),
+            vec2(width, CARD_H),
             if enabled {
                 Sense::click()
             } else {
@@ -328,13 +378,14 @@ impl ProtectDlg {
             regular(17.0),
             icon_color,
         );
-        ui.painter().text(
+        let title_rect = ui.painter().text(
             rect.left_top() + vec2(40.0, 21.0),
             Align2::LEFT_CENTER,
             title,
             semibold(14.5),
             fg,
         );
+        let _ = title_rect;
         // The radio mark on the right.
         let dot = pos2(rect.right() - 20.0, rect.top() + 22.0);
         ui.painter().circle_stroke(
@@ -351,8 +402,19 @@ impl ProtectDlg {
             if enabled { p.muted } else { p.faint },
             width - 28.0,
         );
+        let rows = galley.rows.len();
         ui.painter()
             .galley(rect.left_top() + vec2(14.0, 40.0), galley, p.muted);
+        // The tag ("Recommended") goes under a two-line description.
+        if let Some(tag) = tag.filter(|_| rows <= 2) {
+            let w = widgets_badge_width(ui, tag);
+            widgets::paint_badge(
+                ui,
+                Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 25.0), vec2(w, 18.0)),
+                tag,
+                p.accent,
+            );
+        }
         resp.clicked() && enabled
     }
 
@@ -382,58 +444,53 @@ impl ProtectDlg {
         // ---- How -------------------------------------------------------------------
         let any_acl = self.allowed().any(|p| p.acl_supported) || allowed == 0;
         let any_reduced = self.allowed().any(|p| !p.acl_supported);
-        if !any_acl {
+        if !any_acl && self.mode.uses_acl(self.ask_hidden) {
             self.mode = Mode::Hide;
         }
         let card_w = (ui.available_width() - 20.0) / 3.0;
-        widgets::left_row(ui, 104.0, |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            if Self::mode_card(
-                ui,
-                card_w,
-                Icon::LOCK,
-                "Lock",
-                "Stays where it is. Opening, copying or deleting it says \"access denied\".",
-                self.mode == Mode::Lock,
-                any_acl,
-            ) {
-                self.mode = Mode::Lock;
-            }
-            if Self::mode_card(
-                ui,
-                card_w,
-                Icon::HIDE,
-                "Hide",
-                "Disappears from its folder. Search tools cannot find it by name.",
-                self.mode == Mode::Hide,
-                true,
-            ) {
-                self.mode = Mode::Hide;
-            }
-            if Self::mode_card(
-                ui,
-                card_w,
-                Icon::KEY,
-                "Ask for password on open",
-                "A stand-in stays in place. Double-click it and type the password to open.",
-                self.mode == Mode::Ask,
-                any_acl,
-            ) {
-                self.mode = Mode::Ask;
-            }
-        });
+        for row in Mode::ALL.chunks(3) {
+            widgets::left_row(ui, CARD_H, |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for &mode in row {
+                    let (icon, title, text) = mode_text(mode);
+                    let enabled = any_acl || matches!(mode, Mode::Hide | Mode::Invisible);
+                    let tag = (mode == Mode::Hide).then_some("Recommended");
+                    if Self::mode_card(
+                        ui,
+                        card_w,
+                        icon,
+                        title,
+                        text,
+                        self.mode == mode,
+                        enabled,
+                        tag,
+                    ) {
+                        self.mode = mode;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
         if any_reduced {
-            ui.add_space(2.0);
             widgets::note(
                 ui,
                 if any_acl {
-                    "Items on drives without permissions (FAT, exFAT) can only be hidden, whatever is chosen here."
+                    "Items on drives without permissions (FAT, exFAT) can only be hidden or made invisible, whatever is chosen here."
                 } else {
-                    "These drives have no permissions (FAT, exFAT), so items on them can only be hidden."
+                    "These drives have no permissions (FAT, exFAT), so items on them can only be hidden or made invisible."
                 },
             );
         }
-        ui.add_space(6.0);
+        if self.mode == Mode::Invisible {
+            widgets::note(
+                ui,
+                "Weaker than \"Hide and lock\": the item stays in its folder with its name, and anyone who types its path, or switches on \"show protected operating system files\", can still open it.",
+            );
+            if self.allowed().any(|p| p.kind == Kind::Folder) {
+                widgets::checkbox(ui, &mut self.deep, "Also make everything inside folders invisible");
+            }
+        }
+        ui.add_space(2.0);
 
         if self.mode == Mode::Ask {
             widgets::left_row(ui, 36.0, |ui| {
@@ -474,6 +531,13 @@ impl ProtectDlg {
             ui.add_space(4.0);
         }
 
+        widgets::checkbox(
+            ui,
+            &mut self.clear_traces,
+            "Also clear traces of these items (recent files, Run box, typed paths)",
+        );
+        ui.add_space(4.0);
+
         // ---- Group -----------------------------------------------------------------
         widgets::left_row(ui, 36.0, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -501,7 +565,7 @@ impl ProtectDlg {
                 n => format!("Protect {n} items"),
             };
             if widgets::primary_button(ui, &Icon::LOCK.with(&label), ready).clicked() {
-                choice = Some(Choice::Protect(self.plan()));
+                choice = Some(Choice::Protect(self.plan(), self.clear_traces));
             }
             if widgets::ghost_button(ui, "Cancel").clicked() {
                 choice = Some(Choice::Cancel);

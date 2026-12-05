@@ -15,14 +15,70 @@ pub enum Mode {
     /// Protected as `Lock` or `Hide` (see [`Item::ask_hidden`]) and a stand-in shortcut
     /// with the original name is left behind; opening it asks for the password.
     Ask,
+    /// Stays where it is and can be opened and read, but a deny entry (inherited
+    /// inside folders) refuses writing, adding, renaming and deleting. (1.2)
+    ReadOnly,
+    /// Stays where it is and usable, but a deny entry for "execute" (inherited
+    /// inside folders) stops programs in it from starting. (1.2)
+    NoRun,
+    /// Stays where it is and fully usable by path, but is marked hidden +
+    /// system + not indexed, so Explorer and Windows Search leave it out. (1.2)
+    Invisible,
 }
 
 impl Mode {
+    /// Every mode, in the order the "Protect" dialog offers them (the main one first).
+    pub const ALL: [Mode; 6] = [
+        Mode::Hide,
+        Mode::Lock,
+        Mode::Ask,
+        Mode::ReadOnly,
+        Mode::NoRun,
+        Mode::Invisible,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Mode::Lock => "Locked",
             Mode::Hide => "Hidden",
             Mode::Ask => "Ask on open",
+            Mode::ReadOnly => "Read only",
+            Mode::NoRun => "Programs blocked",
+            Mode::Invisible => "Invisible",
+        }
+    }
+
+    /// The word used on the command line (`--mode hide`).
+    pub fn cli_name(self) -> &'static str {
+        match self {
+            Mode::Lock => "lock",
+            Mode::Hide => "hide",
+            Mode::Ask => "ask",
+            Mode::ReadOnly => "read-only",
+            Mode::NoRun => "no-run",
+            Mode::Invisible => "invisible",
+        }
+    }
+
+    pub fn from_cli(text: &str) -> Option<Mode> {
+        let t = text.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+        Some(match t.as_str() {
+            "lock" | "locked" => Mode::Lock,
+            "hide" | "hidden" | "hide-and-lock" => Mode::Hide,
+            "ask" | "ask-on-open" => Mode::Ask,
+            "read-only" | "readonly" | "ro" => Mode::ReadOnly,
+            "no-run" | "norun" | "no-execute" | "noexec" => Mode::NoRun,
+            "invisible" | "hide-from-view" => Mode::Invisible,
+            _ => return None,
+        })
+    }
+
+    /// Whether the mode changes permissions in place (`ask_hidden` only matters for `Ask`).
+    pub fn uses_acl(self, ask_hidden: bool) -> bool {
+        match self {
+            Mode::Lock | Mode::ReadOnly | Mode::NoRun => true,
+            Mode::Ask => !ask_hidden,
+            Mode::Hide | Mode::Invisible => false,
         }
     }
 }
@@ -118,6 +174,12 @@ pub struct Item {
     /// True when the volume has no ACLs (FAT/exFAT): hide-only, reduced protection.
     #[serde(default)]
     pub reduced: bool,
+    /// `Mode::Invisible` folders: everything inside is marked as well. (1.2)
+    #[serde(default)]
+    pub deep: bool,
+    /// The pattern rule that found this item, if any. (1.2)
+    #[serde(default)]
+    pub rule: Option<String>,
     pub saved: Saved,
     #[serde(default)]
     pub children: Vec<ChildRename>,
@@ -177,12 +239,52 @@ pub struct Extra {
     /// Children that were left untouched because they are links (reparse points).
     #[serde(default)]
     pub skipped_links: u64,
+    /// `Mode::Invisible` with `deep`: the attribute bits every child had. (1.2)
+    #[serde(default)]
+    pub marks: Vec<ChildAttributes>,
 }
 
 impl Item {
     /// True when the item is moved into the holding folder while protected.
     pub fn hides(&self) -> bool {
         matches!(self.mode, Mode::Hide) || (matches!(self.mode, Mode::Ask) && self.ask_hidden)
+    }
+
+    /// True when the item's permissions are changed in place.
+    pub fn uses_acl(&self) -> bool {
+        self.mode.uses_acl(self.ask_hidden)
+    }
+}
+
+/// A pattern rule (1.2): protect everything in `folder` whose name matches one
+/// of `patterns`, now and whenever VeilForge looks again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    /// 16 lowercase hex characters, random.
+    pub id: String,
+    pub folder: String,
+    /// Wildcards: `*` any run of characters, `?` one character, no case.
+    pub patterns: Vec<String>,
+    /// Also look into the folders inside.
+    #[serde(default)]
+    pub subfolders: bool,
+    pub mode: Mode,
+    #[serde(default)]
+    pub group: String,
+    pub created: i64,
+    /// Paths that were unlocked for good one by one; later rescans leave them alone.
+    #[serde(default)]
+    pub skip: Vec<String>,
+}
+
+impl Rule {
+    /// "*.docx; report-*.pdf in Documents"
+    pub fn summary(&self) -> String {
+        let folder = std::path::Path::new(&self.folder)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.folder.clone());
+        format!("{} in {folder}", self.patterns.join("; "))
     }
 }
 
@@ -195,6 +297,9 @@ pub struct Map {
     pub groups: Vec<String>,
     #[serde(default)]
     pub items: Vec<Item>,
+    /// Pattern rules (1.2). Older versions ignore this field.
+    #[serde(default)]
+    pub rules: Vec<Rule>,
 }
 
 /// Argon2id cost.

@@ -212,6 +212,7 @@ fn kurdish_and_arabic_names_survive_every_mode() {
             ask_hidden,
             scramble: true,
             group: "کار".into(),
+            ..Default::default()
         };
         let id = vault.protect(&folder, &options, &mut |_| {}).unwrap();
         let item = vault.item(&id).unwrap().clone();

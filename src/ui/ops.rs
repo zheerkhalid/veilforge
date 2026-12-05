@@ -15,6 +15,7 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     pub states: HashMap<String, State>,
     pub groups: Vec<String>,
+    pub rules: Vec<crate::model::Rule>,
 }
 
 impl Snapshot {
@@ -26,6 +27,7 @@ impl Snapshot {
             .collect();
         Snapshot {
             groups: vault.groups(),
+            rules: vault.rules().to_vec(),
             items,
             states,
         }
@@ -46,6 +48,14 @@ impl Snapshot {
             .count()
     }
 
+    /// How many items in the list came from this pattern rule.
+    pub fn rule_items(&self, id: &str) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.rule.as_deref() == Some(id))
+            .count()
+    }
+
     pub fn problem_count(&self) -> usize {
         self.items
             .iter()
@@ -54,8 +64,20 @@ impl Snapshot {
     }
 }
 
+/// A new pattern rule, as the "Protect by pattern" dialog describes it.
+#[derive(Clone, Debug)]
+pub struct RuleSpec {
+    pub folder: PathBuf,
+    pub patterns: Vec<String>,
+    pub subfolders: bool,
+    pub mode: crate::model::Mode,
+    pub group: String,
+}
+
 pub enum Op {
-    Protect(Vec<(PathBuf, ProtectOptions)>),
+    /// What to protect, and (when `Some`) clear its traces afterwards; the
+    /// flag says whether whole jump lists may go too.
+    Protect(Vec<(PathBuf, ProtectOptions)>, Option<bool>),
     /// Unlock temporarily.
     OpenTemp(Vec<String>),
     Relock(Vec<String>),
@@ -73,6 +95,25 @@ pub enum Op {
         current: Zeroizing<String>,
         new: Zeroizing<String>,
     },
+    /// Remembers a pattern rule and protects what it matches.
+    AddRule(RuleSpec),
+    /// Forgets a rule; with `true` its items are unlocked for good first.
+    RemoveRule(String, bool),
+    /// Looks again with every pattern rule.
+    Rescan,
+    /// Removes traces of every protected item (`true`: jump lists too).
+    ClearTraces(bool),
+    /// Writes the list, sealed with the master password, to a file.
+    Export {
+        path: PathBuf,
+        password: Zeroizing<String>,
+        settings: Option<serde_json::Value>,
+    },
+    /// Adds the items of an export file.
+    Import {
+        path: PathBuf,
+        password: Zeroizing<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,12 +129,18 @@ pub enum OpKind {
     Health,
     ImportRecovery,
     ChangePassword,
+    AddRule,
+    RemoveRule,
+    Rescan,
+    ClearTraces,
+    Export,
+    Import,
 }
 
 impl Op {
     pub fn kind(&self) -> OpKind {
         match self {
-            Op::Protect(_) => OpKind::Protect,
+            Op::Protect(..) => OpKind::Protect,
             Op::OpenTemp(_) => OpKind::OpenTemp,
             Op::Relock(_) => OpKind::Relock,
             Op::Release(_) => OpKind::Release,
@@ -104,6 +151,12 @@ impl Op {
             Op::Health => OpKind::Health,
             Op::ImportRecovery => OpKind::ImportRecovery,
             Op::ChangePassword { .. } => OpKind::ChangePassword,
+            Op::AddRule(_) => OpKind::AddRule,
+            Op::RemoveRule(..) => OpKind::RemoveRule,
+            Op::Rescan => OpKind::Rescan,
+            Op::ClearTraces(_) => OpKind::ClearTraces,
+            Op::Export { .. } => OpKind::Export,
+            Op::Import { .. } => OpKind::Import,
         }
     }
 }
@@ -122,6 +175,12 @@ impl OpKind {
             OpKind::Health => "Checking every item",
             OpKind::ImportRecovery => "Looking for recovery copies",
             OpKind::ChangePassword => "Changing the master password",
+            OpKind::AddRule => "Protecting what the pattern finds",
+            OpKind::RemoveRule => "Removing the pattern",
+            OpKind::Rescan => "Looking for new matches",
+            OpKind::ClearTraces => "Clearing traces",
+            OpKind::Export => "Exporting the list",
+            OpKind::Import => "Importing a list",
         }
     }
 
@@ -134,6 +193,8 @@ impl OpKind {
             OpKind::Release => "Unlock results",
             OpKind::PanicRestore => "Panic restore results",
             OpKind::Repair => "Repair results",
+            OpKind::AddRule | OpKind::Rescan => "Pattern results",
+            OpKind::RemoveRule => "Unlock results",
             _ => "Results",
         }
     }
@@ -168,6 +229,27 @@ impl OpKind {
                 }
             }
             OpKind::ChangePassword => "The master password was changed.".to_string(),
+            OpKind::AddRule | OpKind::Rescan => {
+                if n == 0 {
+                    "Nothing new matches the patterns.".to_string()
+                } else {
+                    format!("{items} found by the patterns and protected.")
+                }
+            }
+            OpKind::RemoveRule => "The pattern was removed.".to_string(),
+            OpKind::ClearTraces => match n {
+                0 => "No traces of protected items were found.".to_string(),
+                1 => "1 trace of a protected item was removed.".to_string(),
+                n => format!("{n} traces of protected items were removed."),
+            },
+            OpKind::Export => "The list was exported. Keep the file somewhere safe.".to_string(),
+            OpKind::Import => {
+                if n == 0 {
+                    "The file had nothing that is not in the list already.".to_string()
+                } else {
+                    format!("{n} entries were added to the list. Run the health check to see which are on this PC.")
+                }
+            }
         }
     }
 }
@@ -316,8 +398,12 @@ pub fn run(vault: &mut Vault, op: Op, progress: &mut dyn FnMut(Progress)) -> Out
     let kind = op.kind();
     let mut out = Outcome::new(kind);
     match op {
-        Op::Protect(list) => {
+        Op::Protect(list, clean) => {
             let count = list.len();
+            let originals: Vec<String> = list
+                .iter()
+                .map(|(p, _)| crate::engine::safety::canonical(p).to_string_lossy().into_owned())
+                .collect();
             for (index, (path, options)) in list.into_iter().enumerate() {
                 let name = path_name(&path);
                 let result = vault.protect(&path, &options, &mut |p| {
@@ -328,6 +414,14 @@ pub fn run(vault: &mut Vault, op: Op, progress: &mut dyn FnMut(Progress)) -> Out
                     result: result.map(|_| String::new()),
                     path: None,
                 });
+            }
+            if let Some(jump_lists) = clean {
+                let report = crate::traces::clear_for(
+                    &crate::traces::Places::real(),
+                    &originals,
+                    jump_lists,
+                );
+                out.count = report.removed;
             }
         }
         Op::OpenTemp(ids) => {
@@ -454,8 +548,67 @@ pub fn run(vault: &mut Vault, op: Op, progress: &mut dyn FnMut(Progress)) -> Out
                 out.fatal = Some(e);
             }
         }
+        Op::AddRule(spec) => {
+            match vault.add_rule(&spec.folder, spec.patterns, spec.subfolders, spec.mode, &spec.group) {
+                Ok(_) => rescan_lines(vault, &mut out, progress),
+                Err(e) => out.fatal = Some(e),
+            }
+        }
+        Op::RemoveRule(id, release) => {
+            for (item, result) in vault.remove_rule(&id, release, progress) {
+                let name = if item.is_empty() { "List".to_string() } else { item };
+                out.lines.push(Line {
+                    name,
+                    result: result.map(|p| p.to_string_lossy().to_string()),
+                    path: None,
+                });
+            }
+        }
+        Op::Rescan => rescan_lines(vault, &mut out, progress),
+        Op::ClearTraces(jump_lists) => {
+            let targets: Vec<String> = vault.items().iter().map(|i| i.original.clone()).collect();
+            let report = crate::traces::clear_for(&crate::traces::Places::real(), &targets, jump_lists);
+            out.count = report.removed;
+            for f in report.failed {
+                out.lines.push(Line::err("Trace", Error::Io(f)));
+            }
+        }
+        Op::Export { path, password, settings } => {
+            match vault.export_list(&password, settings) {
+                Ok(bytes) => {
+                    if let Err(e) = std::fs::write(&path, bytes) {
+                        out.fatal = Some(Error::Io(format!("The file could not be written: {e}")));
+                    }
+                }
+                Err(e) => out.fatal = Some(e),
+            }
+        }
+        Op::Import { path, password } => {
+            let result = std::fs::read(&path)
+                .map_err(|e| Error::NotFound(format!("The file cannot be read: {e}")))
+                .and_then(|bytes| crate::engine::export::read(&bytes, &password))
+                .and_then(|export| vault.import_list(&export));
+            match result {
+                Ok(done) => {
+                    out.count = done.items + done.rules;
+                    out.health = Some(vault.health());
+                }
+                Err(e) => out.fatal = Some(e),
+            }
+        }
     }
     out
+}
+
+/// Protects what the pattern rules find now, one line per new match.
+fn rescan_lines(vault: &mut Vault, out: &mut Outcome, progress: &mut dyn FnMut(Progress)) {
+    for (path, result) in vault.rescan(progress) {
+        out.lines.push(Line {
+            name: path_name(&path),
+            result: result.map(|_| String::new()),
+            path: None,
+        });
+    }
 }
 
 #[cfg(test)]

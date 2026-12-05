@@ -18,6 +18,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const MAGIC_MAP: &[u8; 8] = b"VFMAP\0\0\x01";
 pub const MAGIC_RECOVERY: &[u8; 8] = b"VFREC\0\0\x01";
+/// An exported list of protected items (1.2).
+pub const MAGIC_EXPORT: &[u8; 8] = b"VFEXP\0\0\x01";
 pub const HEADER_LEN: usize = 128;
 const MAC_OFFSET: usize = 96;
 const TAG_LEN: usize = 16;

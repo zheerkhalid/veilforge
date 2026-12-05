@@ -6,6 +6,7 @@ mod list;
 mod main_view;
 pub mod ops;
 mod pages;
+mod patterns;
 pub mod prompt;
 mod protect;
 pub mod start;

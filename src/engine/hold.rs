@@ -1,6 +1,6 @@
 //! The per-volume holding folder.
 //!
-//! `<volume>\VeilForge.sys` is hidden + system + not content indexed, and its
+//! `<volume>\$Store` (`<volume>\VeilForge.sys` before 1.2) is hidden + system + not content indexed, and its
 //! protected DACL denies Everyone the right to list it (and to delete it,
 //! change its attributes or take ownership), while the current user may still
 //! add entries, pass through and move entries out. A hidden item therefore
@@ -11,8 +11,12 @@ use super::{acl, volume, win, Env, Error, Result};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Name of the holding folder at a volume root.
-pub const HOLD_NAME: &str = "VeilForge.sys";
+/// Name of the holding folder that new protections use at a volume root.
+/// Deliberately neutral: it does not say which program made it or what is in it.
+pub const HOLD_NAME: &str = "$Store";
+/// The name versions before 1.2 used. Items already in such a folder stay
+/// there and are found as before; nothing new is put into it.
+pub const LEGACY_HOLD_NAME: &str = "VeilForge.sys";
 
 const DENY_MASK: u32 = 0x0009_0119;
 const USER_MASK: u32 = 0x0016_00E6;
@@ -46,7 +50,12 @@ pub fn known(env: &Env) -> Vec<PathBuf> {
     }
     let mut out: Vec<PathBuf> = win::local_drive_roots()
         .into_iter()
-        .map(|r| PathBuf::from(r).join(HOLD_NAME))
+        .flat_map(|r| {
+            [
+                PathBuf::from(&r).join(HOLD_NAME),
+                PathBuf::from(&r).join(LEGACY_HOLD_NAME),
+            ]
+        })
         .collect();
     if let Some(local) = local_fallback() {
         out.push(local);

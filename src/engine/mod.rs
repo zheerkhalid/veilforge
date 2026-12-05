@@ -14,7 +14,9 @@
 mod acl;
 pub mod cleanup;
 mod crypto;
+pub mod export;
 pub mod hold;
+pub mod patterns;
 pub mod safety;
 mod scan;
 mod store;
@@ -142,6 +144,10 @@ pub struct ProtectOptions {
     /// Hidden folders only: also rename every child to a random name.
     pub scramble: bool,
     pub group: String,
+    /// `Mode::Invisible` folders only: mark everything inside as well. (1.2)
+    pub deep: bool,
+    /// The pattern rule this protection comes from. (1.2)
+    pub rule: Option<String>,
 }
 
 impl Default for ProtectOptions {
@@ -151,6 +157,18 @@ impl Default for ProtectOptions {
             ask_hidden: true,
             scramble: true,
             group: String::new(),
+            deep: true,
+            rule: None,
+        }
+    }
+}
+
+impl ProtectOptions {
+    /// Options for one mode, everything else at its default.
+    pub fn mode(mode: Mode) -> ProtectOptions {
+        ProtectOptions {
+            mode,
+            ..Default::default()
         }
     }
 }
@@ -178,7 +196,7 @@ pub struct Precheck {
     pub files: u64,
     /// File system name of the volume ("NTFS", "exFAT", ...).
     pub filesystem: String,
-    /// False on volumes without ACLs: only `Mode::Hide` is offered.
+    /// False on volumes without ACLs: only `Mode::Hide` and `Mode::Invisible` are offered.
     pub acl_supported: bool,
     /// Whether "also scramble names inside" should start ticked (folders under
     /// [`SCRAMBLE_DEFAULT_MAX_FILES`] entries).
@@ -186,6 +204,9 @@ pub struct Precheck {
     /// The scan stopped counting at [`SCAN_LIMIT`] entries.
     pub truncated: bool,
 }
+
+/// What "Invisible" adds to an item's attributes.
+pub const INVISIBLE_ATTRS: u32 = win::ATTR_HIDDEN | win::ATTR_SYSTEM | win::ATTR_NOT_INDEXED;
 
 /// Folders with at most this many entries get scrambling by default.
 pub const SCRAMBLE_DEFAULT_MAX_FILES: u64 = 20_000;
@@ -219,6 +240,7 @@ pub struct Vault {
     env: Env,
     items: Vec<Item>,
     groups: Vec<String>,
+    rules: Vec<crate::model::Rule>,
     created: i64,
     keys: crypto::Keys,
     /// Nonce of the map file this handle last read or wrote (changes on every save).
@@ -377,6 +399,7 @@ impl Vault {
             env,
             items: Vec::new(),
             groups: Vec::new(),
+            rules: Vec::new(),
             created: crate::util::now(),
             keys,
             stamp: [0u8; 24],
@@ -447,6 +470,7 @@ impl Vault {
             env,
             items: map.items,
             groups: map.groups,
+            rules: map.rules,
             created: map.created,
             keys: derived.swap_remove(at),
             stamp,
@@ -558,6 +582,7 @@ impl Vault {
             .map_err(|_| Error::Corrupt("The map file is damaged.".into()))?;
         self.items = map.items;
         self.groups = map.groups;
+        self.rules = map.rules;
         self.created = map.created;
         self.stamp = stamp_of(&bytes);
         Ok(true)
@@ -660,6 +685,8 @@ impl Vault {
             ask_hidden: it.ask_hidden,
             scramble: it.scrambled,
             group: it.group.clone(),
+            deep: it.deep,
+            rule: it.rule.clone(),
         };
         say(progress, 0, 0, "Looking at the item");
         let plan = self.plan(Path::new(&it.original), &options, Some(&it))?;
@@ -674,7 +701,17 @@ impl Vault {
         let it = self.find(id)?;
         let original = PathBuf::from(&it.original);
         let r = self.run_release(&it, progress);
-        self.finish(r).map(|()| original)
+        self.finish(r)?;
+        // An item a pattern found stays unprotected: later rescans leave it alone.
+        if let Some(rule) = &it.rule {
+            if let Some(r) = self.rules.iter_mut().find(|r| &r.id == rule) {
+                if !r.skip.iter().any(|s| safety::norm(s) == safety::norm(&it.original)) {
+                    r.skip.push(it.original.clone());
+                    let _ = self.save(self.items.clone());
+                }
+            }
+        }
+        Ok(original)
     }
 
     /// Locks every temporarily open item again.
@@ -699,12 +736,22 @@ impl Vault {
         progress: &mut dyn FnMut(Progress),
     ) -> Vec<(String, Result<PathBuf>)> {
         let ids: Vec<String> = self.items.iter().map(|i| i.id.clone()).collect();
-        ids.into_iter()
+        let results: Vec<(String, Result<PathBuf>)> = ids
+            .into_iter()
             .map(|id| {
                 let r = self.release(&id, progress);
                 (id, r)
             })
-            .collect()
+            .collect();
+        // "Everything back" includes the pattern rules: otherwise the next
+        // rescan would protect their files again.
+        if results.iter().all(|(_, r)| r.is_ok()) && !self.rules.is_empty() {
+            if let Ok(_lock) = self.enter() {
+                self.rules.clear();
+                let _ = self.save(self.items.clone());
+            }
+        }
+        results
     }
 
     /// Verifies every item against the disk.
@@ -794,6 +841,7 @@ impl Vault {
             created: self.created,
             groups: self.groups.clone(),
             items,
+            rules: self.rules.clone(),
         };
         let plain = zeroize::Zeroizing::new(
             serde_json::to_vec(&map).map_err(|e| Error::Io(e.to_string()))?,
@@ -1099,8 +1147,10 @@ impl Vault {
         }
         let hides = matches!(options.mode, Mode::Hide)
             || (matches!(options.mode, Mode::Ask) && options.ask_hidden);
+        let needs_acl = options.mode.uses_acl(options.ask_hidden);
+        let invisible = options.mode == Mode::Invisible;
         let fs = volume::info_for(&original);
-        if !fs.acl && !hides {
+        if !fs.acl && needs_acl {
             return Err(Error::Unsupported(format!(
                 "The drive of \"{name}\" ({}) cannot store permissions, so the item cannot be locked in place. It can only be hidden.",
                 if fs.name.is_empty() { "unknown file system" } else { &fs.name }
@@ -1112,14 +1162,14 @@ impl Vault {
         } else {
             String::new()
         };
-        if !hides && !win::can_write_dac(&original) {
+        if needs_acl && !win::can_write_dac(&original) {
             return Err(acl::acl_error(
                 &original,
                 std::io::Error::from_raw_os_error(win::ERROR_ACCESS_DENIED),
             ));
         }
         let kind = pre.kind;
-        if kind == Kind::File && win::in_use(&original) {
+        if kind == Kind::File && !invisible && win::in_use(&original) {
             return Err(Error::InUse(format!(
                 "\"{name}\" is open in another program. Close it and try again."
             )));
@@ -1137,6 +1187,7 @@ impl Vault {
         };
         let hold_dir = hold::dir_for(&self.env, &original)?;
         let scramble = hides && options.scramble && kind == Kind::Folder;
+        let deep = invisible && options.deep && kind == Kind::Folder;
         let mut extra = Extra::default();
         let (mut size, mut files, mut children) = (st.size, 1u64, Vec::new());
         if kind == Kind::Folder {
@@ -1145,9 +1196,10 @@ impl Vault {
             let walked = scan::scan(
                 &original,
                 &mut scan::ScanOptions {
-                    acl: !hides,
+                    acl: needs_acl,
                     scramble,
-                    probe: !hides,
+                    probe: needs_acl,
+                    marks: deep,
                     names: &mut names,
                 },
                 &mut found,
@@ -1168,6 +1220,7 @@ impl Vault {
             extra.dir_times = found.dir_times;
             extra.child_attributes = found.attributes;
             extra.skipped_links = found.links;
+            extra.marks = found.marks;
             scan::fold_acls(found.acls, &mut extra);
         }
         let fresh_name = |dir: &Path| loop {
@@ -1203,6 +1256,8 @@ impl Vault {
             hold_path: hides.then(|| fresh_name(&hold_dir)),
             standin,
             reduced: !fs.acl,
+            deep,
+            rule: options.rule.clone(),
             saved: Saved {
                 sddl,
                 attributes: st.attributes,
@@ -1270,6 +1325,15 @@ impl Vault {
                     })
                 );
             }
+        } else if it.mode == Mode::Invisible {
+            if !win::exists(&orig) {
+                return Err(Error::NotFound(format!(
+                    "\"{}\" is no longer at its place.",
+                    it.name
+                )));
+            }
+            say(progress, 0, 0, "Hiding from view");
+            step!(self, ctx, "attributes", self.mark_invisible(it, &orig));
         } else {
             if !fresh {
                 // Normalise first: whatever is half locked becomes unlocked.
@@ -1281,28 +1345,41 @@ impl Vault {
                     it.name
                 )));
             }
+            let deny = acl::deny_ace(it.mode, false).is_some();
             say(progress, 0, 0, "Locking");
-            step!(self, ctx, "attributes", {
-                let now = win::attributes(&orig).unwrap_or(it.saved.attributes);
-                win::set_attributes(&orig, now | win::ATTR_READONLY)
-                    .map_err(|e| acl::acl_error(&orig, e))
-            });
+            if it.mode != Mode::NoRun {
+                // The read-only mark guards against deleting through the parent.
+                step!(self, ctx, "attributes", {
+                    let now = win::attributes(&orig).unwrap_or(it.saved.attributes);
+                    win::set_attributes(&orig, now | win::ATTR_READONLY)
+                        .map_err(|e| acl::acl_error(&orig, e))
+                });
+            }
             if it.kind == Kind::Folder {
                 let total = it.files + it.extra.dir_times.len() as u64;
                 let mut done = 0u64;
+                let mut tick = || {
+                    done += 1;
+                    if done.is_multiple_of(64) || done == total {
+                        say(progress, done, total, "Locking the content");
+                    }
+                };
                 step!(
                     self,
                     ctx,
                     "acl-children",
-                    acl::lock_children(&orig, &mut || {
-                        done += 1;
-                        if done.is_multiple_of(64) || done == total {
-                            say(progress, done, total, "Locking the content");
-                        }
-                    })
+                    if deny {
+                        acl::deny_children(&orig, it.mode, &mut tick)
+                    } else {
+                        acl::lock_children(&orig, &mut tick)
+                    }
                 );
             }
-            step!(self, ctx, "acl", acl::set_verified(&orig, acl::lock_sddl()));
+            if deny {
+                step!(self, ctx, "acl", acl::set_verified(&orig, &acl::deny_target(it)));
+            } else {
+                step!(self, ctx, "acl", acl::set_verified(&orig, acl::lock_sddl()));
+            }
         }
         step!(self, ctx, "recovery", self.write_recovery(it));
         if matches!(it.mode, Mode::Ask) {
@@ -1375,7 +1452,7 @@ impl Vault {
                     it.name
                 )));
             }
-            if !it.saved.sddl.is_empty() {
+            if !it.saved.sddl.is_empty() && it.uses_acl() {
                 say(progress, 0, 0, "Unlocking");
                 step!(
                     self,
@@ -1386,16 +1463,21 @@ impl Vault {
                 if it.kind == Kind::Folder {
                     let total = it.files + it.extra.dir_times.len() as u64;
                     let mut done = 0u64;
+                    let mut tick = || {
+                        done += 1;
+                        if done.is_multiple_of(64) || done == total {
+                            say(progress, done, total, "Unlocking the content");
+                        }
+                    };
                     step!(
                         self,
                         ctx,
                         "acl-children",
-                        acl::unlock_children(&orig, &it.extra, &mut || {
-                            done += 1;
-                            if done.is_multiple_of(64) || done == total {
-                                say(progress, done, total, "Unlocking the content");
-                            }
-                        })
+                        if acl::deny_ace(it.mode, false).is_some() {
+                            acl::undeny_children(&orig, &it.extra, it.mode, &mut tick)
+                        } else {
+                            acl::unlock_children(&orig, &it.extra, &mut tick)
+                        }
                     );
                 }
             }
@@ -1415,14 +1497,34 @@ impl Vault {
     }
 
     fn unlock_tree(&self, it: &Item, orig: &Path, tick: &mut dyn FnMut()) -> Result<()> {
-        if it.saved.sddl.is_empty() || !win::exists(orig) {
+        if it.saved.sddl.is_empty() || !it.uses_acl() || !win::exists(orig) {
             return Ok(());
         }
         win::set_dacl(orig, acl::dacl_part(&it.saved.sddl)).map_err(|e| acl::acl_error(orig, e))?;
         if it.kind == Kind::Folder {
-            acl::unlock_children(orig, &it.extra, tick)?;
+            if acl::deny_ace(it.mode, false).is_some() {
+                acl::undeny_children(orig, &it.extra, it.mode, tick)?;
+            } else {
+                acl::unlock_children(orig, &it.extra, tick)?;
+            }
         }
         Ok(())
+    }
+
+    /// Invisible: hidden + system + not indexed on the item (and, with `deep`,
+    /// on everything inside). Only bits are added; the rest stays as it is.
+    fn mark_invisible(&self, it: &Item, orig: &Path) -> Result<()> {
+        for m in &it.extra.marks {
+            let p = orig.join(&m.path);
+            if let Ok(now) = win::attributes(&p) {
+                if now & INVISIBLE_ATTRS != INVISIBLE_ATTRS {
+                    win::set_attributes(&p, now | INVISIBLE_ATTRS)
+                        .map_err(|e| acl::acl_error(&p, e))?;
+                }
+            }
+        }
+        let now = win::attributes(orig).map_err(|e| acl::acl_error(orig, e))?;
+        win::set_attributes(orig, now | INVISIBLE_ATTRS).map_err(|e| acl::acl_error(orig, e))
     }
 
     fn move_in(&self, it: &Item, orig: &Path, hold: &Path) -> Result<()> {
@@ -1466,7 +1568,7 @@ impl Vault {
     }
 
     fn restore_attributes(&self, it: &Item, orig: &Path) -> Result<()> {
-        for c in &it.extra.child_attributes {
+        for c in it.extra.marks.iter().chain(&it.extra.child_attributes) {
             let p = orig.join(&c.path);
             if let Ok(now) = win::attributes(&p) {
                 if (now ^ c.attributes) & win::ATTR_SETTABLE != 0 {
@@ -1619,7 +1721,27 @@ impl Vault {
                     false,
                 );
             }
-            if !acl::is_locked(&orig) {
+            if it.mode == Mode::Invisible {
+                if win::attributes(&orig)
+                    .map(|a| a & INVISIBLE_ATTRS != INVISIBLE_ATTRS)
+                    .unwrap_or(true)
+                {
+                    tampered = true;
+                    problems.push("The item was made visible again from outside.");
+                }
+            } else if acl::deny_ace(it.mode, false).is_some() {
+                if !acl::has_deny(&orig, it) {
+                    tampered = true;
+                    problems.push("The protection on the item was changed from outside.");
+                } else if it.mode == Mode::ReadOnly
+                    && win::attributes(&orig)
+                        .map(|a| a & win::ATTR_READONLY == 0)
+                        .unwrap_or(false)
+                {
+                    tampered = true;
+                    problems.push("The read-only mark that guards against deleting was removed.");
+                }
+            } else if !acl::is_locked(&orig) {
                 tampered = true;
                 problems.push("The lock on the item was changed from outside.");
             } else if win::attributes(&orig)

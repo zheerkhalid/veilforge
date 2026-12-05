@@ -3,6 +3,34 @@
 What changed in each version of VeilForge, in plain words.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-05
+
+Everything you protected with 1.0 or 1.1 stays protected and opens as before. Nothing has to be unlocked before updating.
+
+### Added
+
+- **Three new ways to protect, for things that have to stay where they are:**
+  - **Read only:** the item can be opened, listed and copied, but nothing in it can be changed, added, renamed or deleted.
+  - **Block programs:** everything works as usual, except that no program inside can start, including programs saved there later.
+  - **Invisible:** the item is marked hidden and system and keeps working for every program. It is much weaker than Hide and lock, and the app says so.
+- **Patterns.** Protect every file in a folder whose name matches, such as `*.docx; report-*.pdf`, optionally in the folders inside too. New matches are protected each time VeilForge is unlocked, with "Look again now", or with `--rescan`. The dialog shows how many files match before you confirm. A new "Patterns" page lists them.
+- **Clear traces.** Removes the entries that point at a protected item from Recent items, Explorer's recent documents, the paths typed into Explorer and the Run box history. Nothing else in those lists is touched. Jump lists can be removed too, if you allow it. A box in the Protect dialog, a button in Settings, and `--clear-traces`.
+- **A full command line:** `--protect` (with `--mode` or `--mask`), `--unlock <path> --for-good`, `--list`, `--status`, `--lock-all`, `--rescan`, `--clear-traces`, `--export`, `--import`. The master password is asked for in a small window or read from standard input, never taken as an argument. Clear exit codes for scripts.
+- **Export and import the list**, sealed with the master password, optionally with the settings.
+- **Removing VeilForge needs the master password.** If not everything was restored before uninstalling, uninstalling anyway asks for it (`--uninstall-check`).
+- The self-test (`--selftest`) now also covers the three new modes.
+
+### Changed
+
+- **Hide and lock is the default** and is shown first, marked "Recommended", in the Protect dialog. The default can be any of the six modes in Settings.
+- New holding folders are called `$Store`, a name that says nothing about what is in them or which program made them. Folders made by earlier versions (`VeilForge.sys`) are still found and used.
+- The emergency sheet lists the full path of each holding folder.
+- The README and HOW-IT-WORKS say plainly what stays visible (the holding folder, with system files shown), what Safe Mode means for protected items, and what VeilForge does not do.
+
+### Fixed
+
+- The emergency sheet could list the same holding folder twice when it was written with and without a trailing backslash.
+
 ## [1.1.0] - 2026-11-24
 
 Everything you protected with 1.0.0 stays protected and opens as before. Nothing has to be unlocked before updating.
@@ -48,5 +76,6 @@ First release.
 - Tray icon, a hotkey that opens the window, optional right-click entries in File Explorer, an emergency sheet to print.
 - Installer (which restores everything before uninstalling) and a portable ZIP.
 
+[1.2.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.2.0
 [1.1.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.1.0
 [1.0.0]: https://github.com/zheerkhalid/veilforge/releases/tag/v1.0.0

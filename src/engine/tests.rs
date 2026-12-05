@@ -26,6 +26,8 @@ fn opts(mode: Mode) -> ProtectOptions {
         ask_hidden: true,
         scramble: true,
         group: String::new(),
+        deep: true,
+        rule: None,
     }
 }
 
@@ -618,6 +620,7 @@ fn scramble_plan_survives_name_collisions() {
             acl: false,
             scramble: true,
             probe: false,
+            marks: false,
             names: &mut names,
         },
         &mut found,
@@ -879,6 +882,8 @@ fn crash_at(step: &str, case: Case) -> bool {
         ask_hidden: case.ask_hidden,
         scramble: true,
         group: String::new(),
+        deep: true,
+        rule: None,
     };
     let op = step.split('.').next().unwrap();
     let crashing = Env {
@@ -949,8 +954,13 @@ fn crash_at(step: &str, case: Case) -> bool {
                     assert!(it.open_since.is_none());
                     if it.hides() {
                         assert!(!win::exists(&fx.root), "{step} {case:?}");
-                    } else {
+                    } else if matches!(it.mode, Mode::Lock | Mode::Ask) {
                         assert!(acl::is_locked(&fx.root), "{step} {case:?}");
+                    } else if it.uses_acl() {
+                        assert!(acl::has_deny(&fx.root, &it), "{step} {case:?}");
+                    } else {
+                        let a = win::attributes(&fx.root).unwrap();
+                        assert_eq!(a & INVISIBLE_ATTRS, INVISIBLE_ATTRS, "{step} {case:?}");
                     }
                     assert_eq!(
                         win::exists(&crate::standin::standin_path(&fx.root)),
@@ -1964,4 +1974,503 @@ fn cleanup_refuses_anything_but_a_sandbox() {
     assert!(std::fs::remove_dir_all(&path).is_err());
     drop(sb);
     assert!(!win::exists(&path));
+}
+
+// --------------------------------------------------------------------------------------
+// 1.2: read only, programs blocked, invisible, patterns, export
+// --------------------------------------------------------------------------------------
+
+#[test]
+fn read_only_folder_can_be_read_but_not_changed_and_is_restored_exactly() {
+    let (sb, env) = sandbox("readonly");
+    let work = sb.path().join("work");
+    let fx = Fixture::tree(&work, "Contracts");
+    let before = fx.snapshot();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v
+        .protect(&fx.root, &opts(Mode::ReadOnly), &mut quiet())
+        .unwrap();
+    let it = v.item(&id).unwrap().clone();
+    assert_eq!((it.mode, it.kind), (Mode::ReadOnly, Kind::Folder));
+    assert!(it.hold_path.is_none() && it.standin.is_none());
+    assert_eq!(v.state(&id), State::Locked);
+    assert!(v.health()[0].problem.is_empty(), "{:?}", v.health());
+
+    // Everything can be listed, opened and copied.
+    let a = fx.path("a.txt");
+    assert_eq!(std::fs::read(&a).unwrap(), b"alpha");
+    assert!(std::fs::read_dir(&fx.root).is_ok());
+    assert!(std::fs::read_dir(fx.path("sub\\deep")).is_ok());
+    assert_eq!(std::fs::read(fx.path("sub\\deep\\x.bin")).unwrap().len(), 70_000);
+    std::fs::copy(&a, work.join("copy of a.txt")).unwrap();
+
+    // Nothing can be changed, added, renamed or deleted, at any depth.
+    assert!(denied(std::fs::OpenOptions::new().write(true).open(&a)));
+    assert!(denied(std::fs::OpenOptions::new().append(true).open(&a)));
+    assert!(denied(std::fs::write(fx.root.join("new.txt"), b"x")));
+    assert!(denied(std::fs::write(fx.path("sub\\deep\\new.txt"), b"x")));
+    assert!(denied(std::fs::create_dir(fx.path("sub\\new folder"))));
+    assert!(denied(std::fs::remove_file(&a)));
+    assert!(denied(std::fs::remove_file(fx.path("sub\\a.txt"))));
+    assert!(std::fs::remove_dir_all(&fx.root).is_err());
+    assert!(denied(win::rename(&a, &fx.path("renamed.txt"))));
+    assert!(denied(win::rename(&a, &work.join("moved out.txt"))));
+    assert!(denied(win::set_attributes(&a, win::ATTR_NORMAL)));
+    assert!(win::exists(&a));
+
+    v.release(&id, &mut quiet()).unwrap();
+    // The copy made while it was read only is not part of the fixture.
+    std::fs::remove_file(work.join("copy of a.txt")).unwrap();
+    // This test's own reads moved last-access dates (that is not VeilForge's
+    // doing, and while read only they cannot be put back): reset them now.
+    let before = fx.snapshot_after_own_read(&before);
+    fx.assert_restored(&before);
+    // Writable again.
+    std::fs::OpenOptions::new().append(true).open(&a).unwrap();
+}
+
+#[test]
+fn read_only_file_round_trip() {
+    let (sb, env) = sandbox("readonlyfile");
+    let fx = Fixture::file(&sb.path().join("work"), "Signed offer.pdf", b"%PDF signed");
+    let before = fx.snapshot();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v
+        .protect(&fx.root, &opts(Mode::ReadOnly), &mut quiet())
+        .unwrap();
+    assert_eq!(std::fs::read(&fx.root).unwrap(), b"%PDF signed");
+    assert!(denied(std::fs::OpenOptions::new().write(true).open(&fx.root)));
+    assert!(std::fs::remove_file(&fx.root).is_err());
+    assert_eq!(v.state(&id), State::Locked);
+    v.release(&id, &mut quiet()).unwrap();
+    fx.assert_restored(&before);
+}
+
+/// A copy of a small Windows program, to see whether it can still start.
+fn copy_program(to: &Path) {
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    std::fs::copy(Path::new(&windir).join(r"System32\cmd.exe"), to).unwrap();
+}
+
+fn starts(program: &Path) -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new(program)
+        .args(["/d", "/c", "exit 0"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+}
+
+#[test]
+fn programs_blocked_stops_programs_inside_and_nothing_else() {
+    let (sb, env) = sandbox("norun");
+    let work = sb.path().join("work");
+    let mut fx = Fixture::tree(&work, "Downloads");
+    let tool = fx.path("sub\\tool.exe");
+    copy_program(&tool);
+    fx.entries
+        .insert("sub\\tool.exe".into(), Some(std::fs::read(&tool).unwrap()));
+    // The copy runs before anything is protected.
+    assert!(starts(&tool).unwrap().success());
+    let before = fx.snapshot();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v
+        .protect(&fx.root, &opts(Mode::NoRun), &mut quiet())
+        .unwrap();
+    assert_eq!(v.state(&id), State::Locked);
+
+    // The program inside cannot start...
+    let blocked = starts(&tool);
+    assert!(denied(blocked), "a program inside must not start");
+    // ...and neither can one that is put there later.
+    let later = fx.path("later.exe");
+    copy_program(&later);
+    assert!(denied(starts(&later)), "a new program inside must not start");
+    // Everything else works as usual: read, list, write, delete.
+    assert_eq!(std::fs::read(fx.path("a.txt")).unwrap(), b"alpha");
+    assert!(std::fs::read_dir(fx.path("sub\\deep")).is_ok());
+    std::fs::write(fx.path("sub\\deep\\scratch.txt"), b"x").unwrap();
+    std::fs::remove_file(fx.path("sub\\deep\\scratch.txt")).unwrap();
+    std::fs::remove_file(&later).unwrap();
+    let before = fx.snapshot_after_own_read(&before);
+
+    v.release(&id, &mut quiet()).unwrap();
+    fx.assert_restored(&before);
+    assert!(starts(&tool).unwrap().success(), "runs again after unlocking");
+}
+
+#[test]
+fn programs_blocked_on_an_empty_folder_leaves_no_trace_on_new_files() {
+    let (sb, env) = sandbox("norunempty");
+    let dir = sb.path().join("work\\Empty");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v.protect(&dir, &opts(Mode::NoRun), &mut quiet()).unwrap();
+    let added = dir.join("added later.exe");
+    copy_program(&added);
+    assert!(denied(starts(&added)));
+    v.release(&id, &mut quiet()).unwrap();
+    // The file added while it was protected lost the inherited entry again.
+    let dacl = win::get_sddl(&added, false).unwrap();
+    assert!(!dacl.contains(";;;WD)"), "{dacl}");
+    assert!(starts(&added).unwrap().success());
+}
+
+#[test]
+fn invisible_folder_is_marked_inside_and_out_and_stays_usable() {
+    let (sb, env) = sandbox("invisible");
+    let work = sb.path().join("work");
+    let fx = Fixture::tree(&work, "Screenshots");
+    let before = fx.snapshot();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v
+        .protect(&fx.root, &opts(Mode::Invisible), &mut quiet())
+        .unwrap();
+    let it = v.item(&id).unwrap().clone();
+    assert!(it.deep && !it.uses_acl() && !it.hides());
+    assert_eq!(v.state(&id), State::Locked);
+    for rel in fx.entries.keys() {
+        let a = win::attributes(&fx.path(rel)).unwrap();
+        assert_eq!(a & INVISIBLE_ATTRS, INVISIBLE_ATTRS, "{rel:?}");
+    }
+    // Still at its place and fully usable by its path: nothing was locked.
+    assert_eq!(std::fs::read(fx.path("a.txt")).unwrap(), b"alpha");
+    std::fs::write(fx.path("sub\\new.txt"), b"x").unwrap();
+    std::fs::remove_file(fx.path("sub\\new.txt")).unwrap();
+    assert_eq!(win::get_sddl(&fx.root, true).unwrap(), before[""].sddl);
+    let before = fx.snapshot_after_own_read(&before);
+
+    // Making it visible from outside is noticed and repaired.
+    win::set_attributes(&fx.root, win::ATTR_NORMAL).unwrap();
+    assert_eq!(v.state(&id), State::Tampered);
+    v.repair(&id).unwrap();
+    assert_eq!(v.state(&id), State::Locked);
+
+    v.release(&id, &mut quiet()).unwrap();
+    fx.assert_restored(&before);
+}
+
+#[test]
+fn invisible_without_the_inside_only_marks_the_item() {
+    let (sb, env) = sandbox("invisibleshallow");
+    let fx = Fixture::tree(&sb.path().join("work"), "Shallow");
+    let before = fx.snapshot();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let o = ProtectOptions {
+        deep: false,
+        ..opts(Mode::Invisible)
+    };
+    let id = v.protect(&fx.root, &o, &mut quiet()).unwrap();
+    assert!(!v.item(&id).unwrap().deep);
+    let a = win::attributes(&fx.root).unwrap();
+    assert_eq!(a & INVISIBLE_ATTRS, INVISIBLE_ATTRS);
+    assert_eq!(
+        win::attributes(&fx.path("a.txt")).unwrap(),
+        before["a.txt"].attributes
+    );
+    v.release(&id, &mut quiet()).unwrap();
+    fx.assert_restored(&before);
+}
+
+#[test]
+fn deny_modes_notice_and_repair_a_reset_of_their_permissions() {
+    let (sb, env) = sandbox("denytamper");
+    let work = sb.path().join("work");
+    let ro = Fixture::file(&work, "ro.txt", b"ro");
+    let nr = Fixture::tree(&work, "nr");
+    let snaps = [ro.snapshot(), nr.snapshot()];
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let a = v.protect(&ro.root, &opts(Mode::ReadOnly), &mut quiet()).unwrap();
+    let b = v.protect(&nr.root, &opts(Mode::NoRun), &mut quiet()).unwrap();
+    for (id, path) in [(&a, &ro.root), (&b, &nr.root)] {
+        let saved = acl::dacl_part(&v.item(id).unwrap().saved.sddl).to_string();
+        win::set_dacl(path, &saved).unwrap();
+        assert_eq!(v.state(id), State::Tampered);
+        v.repair(id).unwrap();
+        assert_eq!(v.state(id), State::Locked);
+    }
+    assert!(denied(std::fs::OpenOptions::new().write(true).open(&ro.root)));
+    v.release(&a, &mut quiet()).unwrap();
+    v.release(&b, &mut quiet()).unwrap();
+    ro.assert_restored(&snaps[0]);
+    nr.assert_restored(&snaps[1]);
+}
+
+#[test]
+fn crash_recovery_read_only_folder() {
+    crash_everywhere(
+        Case {
+            mode: Mode::ReadOnly,
+            ask_hidden: false,
+            folder: true,
+        },
+        &[
+            "protect.attributes",
+            "protect.acl-children",
+            "protect.acl",
+            "open.acl",
+            "open.acl-children",
+            "relock.acl-children",
+            "release.acl-children",
+        ],
+    );
+}
+
+#[test]
+fn crash_recovery_no_run_file() {
+    crash_everywhere(
+        Case {
+            mode: Mode::NoRun,
+            ask_hidden: false,
+            folder: false,
+        },
+        &["protect.acl", "open.acl", "relock.acl", "release.acl"],
+    );
+}
+
+#[test]
+fn crash_recovery_invisible_folder() {
+    crash_everywhere(
+        Case {
+            mode: Mode::Invisible,
+            ask_hidden: false,
+            folder: true,
+        },
+        &[
+            "protect.attributes",
+            "open.attributes",
+            "relock.attributes",
+            "release.attributes",
+            "release.times",
+        ],
+    );
+}
+
+/// What "Hide and lock" promises: the item is not in any listing of its
+/// folder, including one that shows hidden and system files, and nothing
+/// answers to its name at its old place.
+#[test]
+fn a_hidden_item_is_not_listed_even_with_hidden_and_system_files_shown() {
+    let (sb, env) = sandbox("unlisted");
+    let work = sb.path().join("work");
+    let file = Fixture::file(&work, "Secret plan.docx", b"plan");
+    let folder = Fixture::tree(&work, "Secret folder");
+    std::fs::write(work.join("Ordinary.txt"), b"ordinary").unwrap();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let a = v.protect(&file.root, &opts(Mode::Hide), &mut quiet()).unwrap();
+    let b = v.protect(&folder.root, &opts(Mode::Hide), &mut quiet()).unwrap();
+
+    // The file system's own listing returns every entry, hidden and system included.
+    let listed: Vec<String> = win::list(&work).unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(listed, vec!["Ordinary.txt".to_string()]);
+    // So does "dir /a", which is what "show hidden files" and "show protected
+    // operating system files" amount to.
+    let dir = std::process::Command::new("cmd")
+        .args(["/d", "/u", "/c", "dir", "/a", "/b", "/s"])
+        .arg(&work)
+        .output()
+        .unwrap();
+    let text: String = String::from_utf16_lossy(
+        &dir.stdout
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)]))
+            .collect::<Vec<u16>>(),
+    )
+    .to_lowercase();
+    assert!(text.contains("ordinary.txt"), "{text}");
+    for secret in ["secret", "plan", "budget", "sub two"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    // Nothing answers to the old names.
+    for path in [&file.root, &folder.root, &folder.path("a.txt")] {
+        assert!(!win::exists(path));
+        assert_eq!(
+            std::fs::metadata(path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+    // A search over everything that can be listed finds no original name.
+    let mut names = Vec::new();
+    walk(sb.path(), sb.path(), &mut names);
+    assert!(names.iter().all(|n| !n.to_lowercase().contains("secret")), "{names:?}");
+    // The holding folder itself cannot be listed.
+    assert!(denied(std::fs::read_dir(hold_dir(&env))));
+    v.release(&a, &mut quiet()).unwrap();
+    v.release(&b, &mut quiet()).unwrap();
+    file.assert_content();
+    folder.assert_content();
+}
+
+#[test]
+fn new_holding_folders_have_a_neutral_name_and_old_ones_are_still_known() {
+    let env = Env {
+        hold_root: None,
+        ..Env::sandbox(Path::new(r"C:\nowhere"))
+    };
+    let known = hold::known(&env);
+    assert!(known.iter().any(|p| p.ends_with(hold::HOLD_NAME)));
+    assert!(known.iter().any(|p| p.ends_with(hold::LEGACY_HOLD_NAME)));
+    let name = hold::HOLD_NAME.to_lowercase();
+    assert!(!name.contains("veil") && !name.contains("forge") && !name.contains("hide"));
+}
+
+#[test]
+fn pattern_rules_protect_matches_now_and_on_every_rescan() {
+    let (sb, env) = sandbox("patterns");
+    let docs = sb.path().join("work\\Docs");
+    std::fs::create_dir_all(docs.join("Old\\Older")).unwrap();
+    let files = [
+        ("Lease.docx", "lease"),
+        ("report-March.pdf", "march"),
+        ("report.pdf", "not a match"),
+        ("notes.txt", "not a match"),
+        ("Old\\Offer.DOCX", "offer"),
+        ("Old\\Older\\Deep.docx", "deep"),
+    ];
+    for (rel, text) in files {
+        std::fs::write(docs.join(rel), text).unwrap();
+    }
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    // "Ask on open" would leave a shortcut per file: refused.
+    assert!(matches!(
+        v.add_rule(&docs, vec!["*.docx".into()], true, Mode::Ask, ""),
+        Err(Error::Refused(_))
+    ));
+    let rule = v
+        .add_rule(
+            &docs,
+            vec!["*.docx".into(), "report-*.pdf".into()],
+            true,
+            Mode::Hide,
+            "Papers",
+        )
+        .unwrap();
+    let preview = v.rule_preview(&v.rules()[0].clone()).unwrap();
+    assert_eq!(preview.paths.len(), 4);
+    let done = v.rescan(&mut quiet());
+    assert_eq!(done.len(), 4);
+    assert!(done.iter().all(|(_, r)| r.is_ok()), "{done:?}");
+    assert_eq!(v.rule_items(&rule), 4);
+    for (rel, _) in &files[..2] {
+        assert!(!win::exists(&docs.join(rel)), "{rel} is hidden");
+    }
+    assert!(win::exists(&docs.join("report.pdf")) && win::exists(&docs.join("notes.txt")));
+    assert!(v.items().iter().all(|i| i.group == "Papers" && i.rule.as_deref() == Some(rule.as_str())));
+
+    // Nothing new: a rescan does nothing. A new match is picked up.
+    assert!(v.rescan(&mut quiet()).is_empty());
+    std::fs::write(docs.join("Old\\Later.docx"), b"later").unwrap();
+    let again = v.rescan(&mut quiet());
+    assert_eq!(again.len(), 1);
+    assert!(!win::exists(&docs.join("Old\\Later.docx")));
+
+    // Unlocking one for good keeps it out of later rescans.
+    let lease = v
+        .items()
+        .iter()
+        .find(|i| i.name == "Lease.docx")
+        .unwrap()
+        .id
+        .clone();
+    v.release(&lease, &mut quiet()).unwrap();
+    assert_eq!(std::fs::read(docs.join("Lease.docx")).unwrap(), b"lease");
+    assert!(v.rescan(&mut quiet()).is_empty());
+    // The rule survives closing and opening the map.
+    drop(v);
+    let mut v = Vault::open(env.clone(), PW).unwrap();
+    assert_eq!(v.rules().len(), 1);
+    assert_eq!(v.rules()[0].skip.len(), 1);
+
+    // Removing the rule with its items puts every file back.
+    let results = v.remove_rule(&rule, true, &mut quiet());
+    assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
+    assert!(v.rules().is_empty() && v.items().is_empty());
+    for (rel, text) in files {
+        assert_eq!(std::fs::read(docs.join(rel)).unwrap(), text.as_bytes(), "{rel}");
+    }
+    assert_eq!(std::fs::read(docs.join("Old\\Later.docx")).unwrap(), b"later");
+}
+
+#[test]
+fn patterns_with_read_only_keep_files_in_place() {
+    let (sb, env) = sandbox("patternsro");
+    let docs = sb.path().join("work\\Docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("a.xlsx"), b"a").unwrap();
+    std::fs::write(docs.join("b.txt"), b"b").unwrap();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    v.add_rule(&docs, vec!["*.xlsx".into()], false, Mode::ReadOnly, "")
+        .unwrap();
+    assert_eq!(v.rescan(&mut quiet()).len(), 1);
+    // Still there and readable, so the next rescan must not take it again.
+    assert_eq!(std::fs::read(docs.join("a.xlsx")).unwrap(), b"a");
+    assert!(denied(std::fs::OpenOptions::new().write(true).open(docs.join("a.xlsx"))));
+    assert!(v.rescan(&mut quiet()).is_empty());
+    // Panic restore puts it back and forgets the rule.
+    for (_, r) in v.release_all(&mut quiet()) {
+        r.unwrap();
+    }
+    assert!(v.rules().is_empty());
+    std::fs::OpenOptions::new().write(true).open(docs.join("a.xlsx")).unwrap();
+}
+
+#[test]
+fn the_list_can_be_exported_and_imported_with_the_master_password() {
+    let (sb, env) = sandbox("export");
+    let work = sb.path().join("work");
+    let fx = Fixture::file(&work, "Exported diary.txt", b"diary");
+    let before = fx.snapshot();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v.protect(&fx.root, &opts(Mode::Hide), &mut quiet()).unwrap();
+    v.add_rule(&work, vec!["*.secret".into()], false, Mode::Lock, "")
+        .unwrap();
+    assert_eq!(v.export_list("wrong", None), Err(Error::WrongPassword));
+    let settings = serde_json::json!({"theme": "Dark"});
+    let bytes = v.export_list(PW, Some(settings.clone())).unwrap();
+    // Sealed: no name, no path, no group in the clear.
+    assert!(!contains(&bytes, "Exported diary") && !contains(&bytes, "secret"));
+    assert_eq!(export::read(&bytes, "wrong"), Err(Error::WrongPassword));
+    assert!(matches!(export::read(b"not an export at all, not at all, no", PW), Err(Error::Corrupt(_))));
+    let mut damaged = bytes.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 1;
+    assert!(export::read(&damaged, PW).is_err());
+    let exp = export::read(&bytes, PW).unwrap();
+    assert_eq!((exp.items.len(), exp.rules.len()), (1, 1));
+    assert_eq!(exp.settings, Some(settings));
+
+    // The app data is lost; a fresh list imports the export and can restore the item.
+    drop(v);
+    std::fs::remove_dir_all(&env.data_dir).unwrap();
+    let mut fresh = Vault::create(env.clone(), "a new password").unwrap();
+    let done = fresh.import_list(&exp).unwrap();
+    assert_eq!((done.items, done.rules, done.known), (1, 1, 0));
+    assert_eq!(fresh.import_list(&exp).unwrap().known, 1, "nothing twice");
+    assert_eq!(fresh.state(&id), State::Locked);
+    assert!(fresh.health()[0].problem.is_empty(), "{:?}", fresh.health());
+    fresh.release(&id, &mut quiet()).unwrap();
+    fx.assert_restored(&before);
+}
+
+/// Items protected by 1.1 (no `deep`, `rule`, `marks` or `rules` in the map)
+/// open, show as before and are restored by this version.
+#[test]
+fn items_written_without_the_new_fields_still_work() {
+    let (sb, env) = sandbox("oldfields");
+    let fx = Fixture::tree(&sb.path().join("work"), "Old item");
+    let before = fx.snapshot();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v.protect(&fx.root, &opts(Mode::Lock), &mut quiet()).unwrap();
+    // Write the entry the way 1.1 did: without the fields 1.2 added.
+    let mut json = serde_json::to_value(v.item(&id).unwrap()).unwrap();
+    let obj = json.as_object_mut().unwrap();
+    obj.remove("deep");
+    obj.remove("rule");
+    obj["extra"].as_object_mut().unwrap().remove("marks");
+    let old: Item = serde_json::from_value(json).unwrap();
+    assert!(!old.deep && old.rule.is_none() && old.extra.marks.is_empty());
+    let map: Map = serde_json::from_str(r#"{"version":1,"created":0,"items":[]}"#).unwrap();
+    assert!(map.rules.is_empty());
+    v.release(&id, &mut quiet()).unwrap();
+    fx.assert_restored(&before);
 }

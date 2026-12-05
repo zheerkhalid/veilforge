@@ -389,6 +389,12 @@ pub fn broadcast_lock_now(include_main: bool) -> usize {
     asked
 }
 
+/// Whether the main VeilForge window (or its tray icon) is running for this user.
+pub fn is_running() -> bool {
+    // SAFETY: plain Win32 call with constant strings.
+    unsafe { FindWindowW(SYS_CLASS, MAIN_TITLE) }.is_ok_and(|w| !w.is_invalid())
+}
+
 /// Asks the VeilForge window that is already running to show itself.
 /// Returns false when none was found.
 pub fn signal_running_instance() -> bool {

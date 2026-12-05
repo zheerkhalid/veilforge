@@ -47,6 +47,11 @@ pub struct Settings {
     /// Closing the window to the tray also locks VeilForge, so that opening
     /// it again asks for the master password.
     pub lock_on_close: bool,
+    /// The "Protect" dialog starts with "clear traces" ticked. (1.2)
+    pub clear_traces: bool,
+    /// Clearing traces may remove a program's whole jump list when it
+    /// mentions a protected item. (1.2)
+    pub clear_jump_lists: bool,
 }
 
 impl Default for Settings {
@@ -68,6 +73,8 @@ impl Default for Settings {
             open_after_unlock: true,
             close_to_background: true,
             lock_on_close: true,
+            clear_traces: false,
+            clear_jump_lists: false,
         }
     }
 }
@@ -247,6 +254,8 @@ mod tests {
             vec![
                 "ask_default_hidden",
                 "auto_lock_minutes",
+                "clear_jump_lists",
+                "clear_traces",
                 "close_to_background",
                 "confirm_unlock",
                 "context_menu",

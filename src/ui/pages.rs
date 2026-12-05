@@ -469,6 +469,7 @@ impl Main {
         page_header(ui, "Settings", "Saved automatically", |_| {});
         let (mut change_password, mut emergency, mut open_data) = (false, false, false);
         let mut clear_log = false;
+        let (mut export, mut import, mut clear_traces) = (false, false, false);
         if self.attempt_log.is_none() {
             self.attempt_log = Some(if sh.demo {
                 crate::demo::attempt_log(sh.now)
@@ -555,13 +556,22 @@ impl Main {
                         "Usual way to protect",
                         "What the \"Protect\" dialog starts with. You can still choose each time.",
                         |ui| {
-                            let options = [Mode::Lock, Mode::Hide, Mode::Ask];
-                            let current = options.iter().position(|m| *m == mode).unwrap_or(1);
-                            if let Some(i) =
-                                widgets::segmented(ui, &["Lock", "Hide", "Ask on open"], current)
-                            {
-                                mode = options[i];
-                            }
+                            let name = |m: Mode| match m {
+                                Mode::Hide => "Hide and lock (recommended)",
+                                Mode::Lock => "Lock",
+                                Mode::Ask => "Ask for password on open",
+                                Mode::ReadOnly => "Read only",
+                                Mode::NoRun => "Block programs",
+                                Mode::Invisible => "Invisible",
+                            };
+                            egui::ComboBox::from_id_salt("default-mode")
+                                .width(260.0)
+                                .selected_text(name(mode))
+                                .show_ui(ui, |ui| {
+                                    for m in Mode::ALL {
+                                        ui.selectable_value(&mut mode, m, name(m));
+                                    }
+                                });
                         },
                     );
                     sh.settings.default_mode = mode;
@@ -597,6 +607,65 @@ impl Main {
                         &mut sh.settings.open_after_unlock,
                     );
                 });
+
+                widgets::card(ui, |ui| {
+                    widgets::section(ui, "Traces");
+                    toggle_row(
+                        ui,
+                        "Clear traces when protecting",
+                        "Starts the \"Protect\" dialog with \"clear traces\" ticked: shortcuts in Recent items, Explorer's recent documents, typed paths and Run box entries that point at the item are removed. Nothing else is touched.",
+                        &mut sh.settings.clear_traces,
+                    );
+                    widgets::divider(ui);
+                    toggle_row(
+                        ui,
+                        "Also remove jump lists that mention an item",
+                        "A program keeps its recent files (the list on its taskbar button) in one file. A single entry cannot be taken out of it, so the whole list of that program goes. Off by default.",
+                        &mut sh.settings.clear_jump_lists,
+                    );
+                    widgets::divider(ui);
+                    setting_row(
+                        ui,
+                        "Clear traces now",
+                        "For everything in the list. Windows' thumbnail cache cannot be cleaned item by item: its pictures are stored under numbers, not names.",
+                        |ui| {
+                            if widgets::ghost_button(ui, &Icon::ERASE.with("Clear traces"))
+                                .clicked()
+                            {
+                                clear_traces = true;
+                            }
+                        },
+                    );
+                });
+
+                widgets::card(ui, |ui| {
+                    widgets::section(ui, "Export and import");
+                    setting_row(
+                        ui,
+                        "Export the list",
+                        "Writes the list of protected items and patterns (and, if you like, these settings) to one file, sealed with the master password. A backup of VeilForge's own records; your files are not copied.",
+                        |ui| {
+                            if widgets::ghost_button(ui, &Icon::EXPORT.with("Export…")).clicked() {
+                                export = true;
+                            }
+                        },
+                    );
+                    widgets::divider(ui);
+                    setting_row(
+                        ui,
+                        "Import a list",
+                        "Adds the entries of such a file that this list does not have yet. Nothing on the disk changes.",
+                        |ui| {
+                            if widgets::ghost_button(ui, &Icon::IMPORT.with("Import…")).clicked() {
+                                import = true;
+                            }
+                        },
+                    );
+                });
+
+                if self.settings_at_tools {
+                    ui.scroll_to_cursor(Some(Align::BOTTOM));
+                }
 
                 widgets::card(ui, |ui| {
                     widgets::section(ui, "Windows");
@@ -795,6 +864,34 @@ impl Main {
         }
         if change_password {
             self.dialog = Some(Dialog::change_password());
+        }
+        if clear_traces {
+            let ctx = ui.ctx().clone();
+            self.start(&ctx, sh, Op::ClearTraces(sh.settings.clear_jump_lists));
+        }
+        let ext = crate::engine::export::EXTENSION;
+        if export {
+            if sh.demo || sh.shot {
+                self.dialog = Some(Dialog::export(std::path::PathBuf::from(format!(
+                    r"C:\Users\alex\Documents\VeilForge list.{ext}"
+                ))));
+            } else if let Some(path) = rfd::FileDialog::new()
+                .set_file_name(format!("VeilForge list.{ext}"))
+                .add_filter("VeilForge list", &[ext])
+                .save_file()
+            {
+                self.dialog = Some(Dialog::export(path));
+            }
+        }
+        if import {
+            if sh.demo || sh.shot {
+                sh.toast("Demo: nothing is read from the disk.", false);
+            } else if let Some(path) = rfd::FileDialog::new()
+                .add_filter("VeilForge list", &[ext])
+                .pick_file()
+            {
+                self.dialog = Some(Dialog::import(path));
+            }
         }
         if emergency {
             self.dialog = Some(Dialog::Emergency { first_run: false });

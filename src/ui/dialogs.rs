@@ -5,6 +5,7 @@ use super::app::Shared;
 use super::main_view::Main;
 use super::ops::{self, Line, Op, OpKind};
 use super::prompt::{self, PromptState};
+use super::patterns::{PatternChoice, PatternDlg};
 use super::protect::{Choice, ProtectDlg};
 use super::start::{strength_block, wait_label, StrengthCache};
 use super::theme::{pal, pal_ctx, semibold, Icon};
@@ -78,6 +79,25 @@ pub enum Dialog {
     },
     /// The `--open` prompt drawn inside the main window (demo and screenshots).
     PromptPreview(Box<PromptState>),
+    /// "Protect by pattern".
+    Pattern(Box<PatternDlg>),
+    /// Removing a pattern: keep its items protected, or unlock them.
+    RemoveRule {
+        id: String,
+        summary: String,
+        items: usize,
+    },
+    /// Export the list: the master password seals the file.
+    Export {
+        path: std::path::PathBuf,
+        pw: Box<PwDlg>,
+        with_settings: bool,
+    },
+    /// Import a list from a file sealed with the master password.
+    Import {
+        path: std::path::PathBuf,
+        pw: Box<PwDlg>,
+    },
 }
 
 impl Dialog {
@@ -87,6 +107,21 @@ impl Dialog {
 
     pub fn panic_with_error(text: String) -> Dialog {
         Dialog::Panic(PwDlg::new(Some(text)))
+    }
+
+    pub fn export(path: std::path::PathBuf) -> Dialog {
+        Dialog::Export {
+            path,
+            pw: PwDlg::new(None),
+            with_settings: true,
+        }
+    }
+
+    pub fn import(path: std::path::PathBuf) -> Dialog {
+        Dialog::Import {
+            path,
+            pw: PwDlg::new(None),
+        }
     }
 
     pub fn change_password() -> Dialog {
@@ -119,7 +154,10 @@ impl Dialog {
 
     /// Whether a click outside or Esc may close it.
     fn dismissable(&self) -> bool {
-        !matches!(self, Dialog::Protect(_) | Dialog::ChangePassword(_))
+        !matches!(
+            self,
+            Dialog::Protect(_) | Dialog::ChangePassword(_) | Dialog::Pattern(_)
+        )
     }
 }
 
@@ -250,7 +288,10 @@ impl Main {
             .items
             .iter()
             .filter(|i| i.hides())
-            .map(|i| i.volume.clone())
+            .filter_map(|i| {
+                let hold = std::path::Path::new(i.hold_path.as_deref()?);
+                Some(hold.parent()?.to_string_lossy().into_owned())
+            })
             .collect();
         let page = crate::emergency::html(&sh.data_dir.to_string_lossy(), &volumes, sh.now);
         match std::fs::write(&path, page) {
@@ -318,8 +359,11 @@ impl Main {
                 }
                 Dialog::Protect(dlg) => match dlg.ui(ui, &groups) {
                     Some(Choice::Cancel) => close = true,
-                    Some(Choice::Protect(plan)) => {
-                        op = Some(Op::Protect(plan));
+                    Some(Choice::Protect(plan, clean)) => {
+                        op = Some(Op::Protect(
+                            plan,
+                            clean.then_some(sh.settings.clear_jump_lists),
+                        ));
                         close = true;
                     }
                     None => {}
@@ -520,6 +564,135 @@ impl Main {
                     widgets::button_row(ui, |ui| {
                         if widgets::primary_button(ui, "Save", true).clicked() || enter {
                             op = Some(Op::SetGroup(ids.clone(), name.trim().to_string()));
+                            close = true;
+                        }
+                        if widgets::ghost_button(ui, "Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Pattern(dlg) => match super::patterns::dialog_ui(dlg, ui, sh, &groups) {
+                    Some(PatternChoice::Cancel) => close = true,
+                    Some(PatternChoice::Add(spec)) => {
+                        op = Some(Op::AddRule(spec));
+                        close = true;
+                    }
+                    None => {}
+                },
+                Dialog::RemoveRule { id, summary, items } => {
+                    ui.set_width(540.0);
+                    widgets::dialog_title(ui, "Remove this pattern?");
+                    widgets::para(ui, summary);
+                    widgets::para(
+                        ui,
+                        &match *items {
+                            0 => "It has not protected anything yet.".to_string(),
+                            1 => "It protected 1 item. You can unlock it and put it back as it was, or keep it protected as an ordinary item.".to_string(),
+                            n => format!("It protected {n} items. You can unlock them and put them back as they were, or keep them protected as ordinary items."),
+                        },
+                    );
+                    ui.add_space(12.0);
+                    widgets::button_row(ui, |ui| {
+                        if *items > 0
+                            && widgets::danger_button(ui, "Unlock its items and remove", true)
+                                .clicked()
+                        {
+                            op = Some(Op::RemoveRule(id.clone(), true));
+                            close = true;
+                        }
+                        let keep = if *items > 0 {
+                            "Remove, keep them protected"
+                        } else {
+                            "Remove"
+                        };
+                        if widgets::primary_button(ui, keep, true).clicked() {
+                            op = Some(Op::RemoveRule(id.clone(), false));
+                            close = true;
+                        }
+                        if widgets::ghost_button(ui, "Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Export {
+                    path,
+                    pw,
+                    with_settings,
+                } => {
+                    let w = 520.0;
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    widgets::dialog_title(ui, "Export the list");
+                    widgets::para(
+                        ui,
+                        &format!(
+                            "The list of protected items and patterns is written to \"{}\", sealed with your master password. Without it, the file says nothing. Your files themselves are not copied.",
+                            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                        ),
+                    );
+                    widgets::checkbox(ui, with_settings, "Include the settings");
+                    ui.add_space(4.0);
+                    widgets::caption(ui, "Type the master password to seal it");
+                    let resp = widgets::password_row(ui, &mut pw.password, &mut pw.show, "", w, true);
+                    if pw.focus {
+                        resp.request_focus();
+                        pw.focus = false;
+                    }
+                    caps_hint(ui, sh);
+                    ui.add_space(8.0);
+                    let ready = !pw.password.is_empty() && wait.is_none();
+                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                    widgets::button_row(ui, |ui| {
+                        if widgets::primary_button(ui, &Icon::EXPORT.with("Export"), ready).clicked()
+                            || (enter && ready)
+                        {
+                            let settings = with_settings
+                                .then(|| serde_json::to_value(&sh.settings).ok())
+                                .flatten();
+                            op = Some(Op::Export {
+                                path: path.clone(),
+                                password: Zeroizing::new(pw.password.as_str().to_string()),
+                                settings,
+                            });
+                            pw.password.wipe();
+                            close = true;
+                        }
+                        if widgets::ghost_button(ui, "Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Import { path, pw } => {
+                    let w = 520.0;
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    widgets::dialog_title(ui, "Import a list");
+                    widgets::para(
+                        ui,
+                        &format!(
+                            "Entries in \"{}\" that are not in your list yet are added. Nothing on the disk is changed; the health check then shows which of them are on this PC.",
+                            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                        ),
+                    );
+                    widgets::caption(ui, "The master password the file was exported with");
+                    let resp = widgets::password_row(ui, &mut pw.password, &mut pw.show, "", w, true);
+                    if pw.focus {
+                        resp.request_focus();
+                        pw.focus = false;
+                    }
+                    caps_hint(ui, sh);
+                    ui.add_space(8.0);
+                    let ready = !pw.password.is_empty() && wait.is_none();
+                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                    widgets::button_row(ui, |ui| {
+                        if widgets::primary_button(ui, &Icon::IMPORT.with("Import"), ready).clicked()
+                            || (enter && ready)
+                        {
+                            op = Some(Op::Import {
+                                path: path.clone(),
+                                password: Zeroizing::new(pw.password.as_str().to_string()),
+                            });
+                            pw.password.wipe();
                             close = true;
                         }
                         if widgets::ghost_button(ui, "Cancel").clicked() {

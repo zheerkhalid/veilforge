@@ -4,7 +4,7 @@
 //! and every operation only edits that list. All names and paths are made up.
 
 use crate::engine::{Error, Health, Precheck, Verdict};
-use crate::model::{ChildRename, Item, Kind, Mode, Saved, State};
+use crate::model::{ChildRename, Item, Kind, Mode, Rule, Saved, State};
 use crate::ui::ops::{Line, Op, Outcome, Snapshot};
 use crate::util::DAY;
 use std::collections::HashMap;
@@ -163,6 +163,45 @@ const SPECS: &[Spec] = &[
         reduced: false,
     },
     Spec {
+        path: "D:\\Work\\Templates",
+        kind: Kind::Folder,
+        mode: Mode::ReadOnly,
+        ask_hidden: false,
+        scrambled: false,
+        group: "Work",
+        size: 23 * MB,
+        files: 64,
+        days_ago: 15,
+        state: State::Locked,
+        reduced: false,
+    },
+    Spec {
+        path: "D:\\Downloads\\Installers",
+        kind: Kind::Folder,
+        mode: Mode::NoRun,
+        ask_hidden: false,
+        scrambled: false,
+        group: "",
+        size: 1_240 * MB,
+        files: 37,
+        days_ago: 6,
+        state: State::Locked,
+        reduced: false,
+    },
+    Spec {
+        path: "C:\\Users\\alex\\Pictures\\Screenshots",
+        kind: Kind::Folder,
+        mode: Mode::Invisible,
+        ask_hidden: false,
+        scrambled: false,
+        group: "Personal",
+        size: 310 * MB,
+        files: 402,
+        days_ago: 30,
+        state: State::Locked,
+        reduced: false,
+    },
+    Spec {
         path: "D:\\Videos\\Wedding video.mp4",
         kind: Kind::File,
         mode: Mode::Lock,
@@ -227,7 +266,12 @@ fn volume_of(path: &str) -> String {
 }
 
 fn hold_path(path: &str) -> String {
-    format!("{}VeilForge.sys\\{}", volume_of(path), hold_name(path))
+    format!(
+        "{}{}\\{}",
+        volume_of(path),
+        crate::engine::hold::HOLD_NAME,
+        hold_name(path)
+    )
 }
 
 /// Builds an item the way the engine would record it.
@@ -263,6 +307,8 @@ fn item(
         hold_path: hides.then(|| hold_path(path)),
         standin: matches!(mode, Mode::Ask).then(|| format!("{path}.lnk")),
         reduced,
+        deep: mode == Mode::Invisible && kind == Kind::Folder,
+        rule: None,
         saved: Saved::default(),
         children: if scrambled {
             // Only the count is shown; a few invented entries are enough.
@@ -280,11 +326,22 @@ fn item(
     }
 }
 
+/// The invented pattern rule and the files it found.
+const RULE_ID: &str = "5eed0f00d5eed0f0";
+const RULE_FOLDER: &str = "C:\\Users\\alex\\Documents\\Contracts";
+const RULE_FILES: &[(&str, u64)] = &[
+    ("Lease 2026.docx", 84_000),
+    ("Offer letter.docx", 41_000),
+    ("Freelance agreement.docx", 57_000),
+    ("report-March.pdf", 1_300_000),
+];
+
 /// The in-memory stand-in for an unlocked vault.
 #[derive(Clone, Debug, Default)]
 pub struct DemoVault {
     pub items: Vec<Item>,
     pub states: HashMap<String, State>,
+    pub rules: Vec<Rule>,
     now: i64,
 }
 
@@ -312,6 +369,34 @@ impl DemoVault {
                 it.open_since = Some(now - 25 * 60);
             }
             v.states.insert(it.id.clone(), s.state);
+            v.items.push(it);
+        }
+        v.rules.push(Rule {
+            id: RULE_ID.into(),
+            folder: RULE_FOLDER.into(),
+            patterns: vec!["*.docx".into(), "report-*.pdf".into()],
+            subfolders: true,
+            mode: Mode::Hide,
+            group: "Work".into(),
+            created: now - 8 * DAY,
+            skip: Vec::new(),
+        });
+        for (n, (name, size)) in RULE_FILES.iter().enumerate() {
+            let path = format!("{RULE_FOLDER}\\{name}");
+            let mut it = item(
+                &path,
+                Kind::File,
+                Mode::Hide,
+                false,
+                false,
+                "Work",
+                *size,
+                1,
+                now - (8 - n as i64) * DAY,
+                false,
+            );
+            it.rule = Some(RULE_ID.into());
+            v.states.insert(it.id.clone(), State::Locked);
             v.items.push(it);
         }
         v
@@ -342,6 +427,7 @@ impl DemoVault {
             items: self.items.clone(),
             states: self.states.clone(),
             groups: self.groups(),
+            rules: self.rules.clone(),
         }
     }
 
@@ -414,7 +500,10 @@ impl DemoVault {
         let kind = op.kind();
         let mut out = Outcome::new(kind);
         match op {
-            Op::Protect(list) => {
+            Op::Protect(list, clean) => {
+                if clean.is_some() {
+                    out.count = 3;
+                }
                 for (path, options) in list {
                     let text = path.to_string_lossy().to_string();
                     let pre = precheck(&path);
@@ -430,7 +519,7 @@ impl DemoVault {
                         ));
                         continue;
                     }
-                    let mode = if pre.acl_supported {
+                    let mode = if pre.acl_supported || !options.mode.uses_acl(options.ask_hidden) {
                         options.mode
                     } else {
                         Mode::Hide
@@ -554,6 +643,55 @@ impl DemoVault {
             Op::Health => out.health = Some(self.health()),
             Op::ImportRecovery => out.health = Some(self.health()),
             Op::ChangePassword { .. } => {}
+            Op::AddRule(spec) => {
+                let id = format!("{:016x}", hash(&format!("{:?}", spec.folder)));
+                let folder = spec.folder.to_string_lossy().to_string();
+                for name in ["Notes.docx", "Plan.docx"] {
+                    let path = format!("{folder}\\{name}");
+                    if self.items.iter().any(|i| i.original == path) {
+                        continue;
+                    }
+                    let mut it = item(&path, Kind::File, spec.mode, false, false, &spec.group, 30_000, 1, self.now, false);
+                    it.rule = Some(id.clone());
+                    self.states.insert(it.id.clone(), State::Locked);
+                    out.lines.push(Line::ok(it.name.clone(), ""));
+                    self.items.insert(0, it);
+                }
+                self.rules.push(Rule {
+                    id,
+                    folder,
+                    patterns: spec.patterns,
+                    subfolders: spec.subfolders,
+                    mode: spec.mode,
+                    group: spec.group,
+                    created: self.now,
+                    skip: Vec::new(),
+                });
+            }
+            Op::RemoveRule(id, release) => {
+                if release {
+                    let ids: Vec<String> = self
+                        .items
+                        .iter()
+                        .filter(|i| i.rule.as_deref() == Some(id.as_str()))
+                        .map(|i| i.id.clone())
+                        .collect();
+                    for item in ids {
+                        let line = self.release(&item);
+                        out.lines.push(line);
+                    }
+                }
+                self.rules.retain(|r| r.id != id);
+                for i in self.items.iter_mut() {
+                    if i.rule.as_deref() == Some(id.as_str()) {
+                        i.rule = None;
+                    }
+                }
+            }
+            Op::Rescan => {}
+            Op::ClearTraces(_) => out.count = 3,
+            // Nothing is written or read in the demo.
+            Op::Export { .. } | Op::Import { .. } => {}
         }
         out
     }
@@ -673,7 +811,7 @@ mod tests {
             assert_eq!(i.hold_path.is_some(), i.hides(), "{}", i.name);
             assert_eq!(i.standin.is_some(), i.mode == Mode::Ask, "{}", i.name);
             if let Some(hold) = &i.hold_path {
-                assert!(hold.starts_with(&format!("{}VeilForge.sys\\", i.volume)));
+                assert!(hold.starts_with(&format!("{}$Store\\", i.volume)));
                 assert!(!hold.contains(&i.name), "the holding name is random");
                 assert!(!file_name(hold).contains('.'), "no extension");
             }
@@ -693,7 +831,7 @@ mod tests {
         for state in [State::Locked, State::Open, State::Missing, State::Tampered] {
             assert!(v.states.values().any(|s| *s == state), "{state:?}");
         }
-        for mode in [Mode::Lock, Mode::Hide, Mode::Ask] {
+        for mode in Mode::ALL {
             assert!(v.items.iter().any(|i| i.mode == mode), "{mode:?}");
         }
         assert_eq!(v.groups(), vec!["Finance", "Personal", "Work"]);
@@ -727,14 +865,17 @@ mod tests {
 
         // Protect: one fine, one refused, one already there.
         let options = ProtectOptions::default();
-        let out = v.run(Op::Protect(vec![
+        let out = v.run(Op::Protect(
+            vec![
             (
                 PathBuf::from("C:\\Users\\alex\\Documents\\Letters"),
                 options.clone(),
             ),
             (PathBuf::from("C:\\Windows"), options.clone()),
             (PathBuf::from("D:\\Projects\\Prototype"), options.clone()),
-        ]));
+            ],
+            None,
+        ));
         assert_eq!((out.successes(), out.failures()), (1, 2));
         assert_eq!(v.items.len(), before + 1);
         assert_eq!(v.items[0].name, "Letters");
@@ -758,6 +899,13 @@ mod tests {
         let out = v.run(Op::Release(vec![tampered.clone()]));
         assert_eq!(out.failures(), 0);
         assert!(v.items.iter().all(|i| i.id != tampered));
+
+        // A pattern rule: what it found is listed, and removing it with its
+        // items unlocks them.
+        assert_eq!(v.snapshot().rule_items(RULE_ID), RULE_FILES.len());
+        let out = v.run(Op::RemoveRule(RULE_ID.into(), true));
+        assert_eq!(out.successes(), RULE_FILES.len());
+        assert!(v.rules.is_empty() && v.snapshot().rule_items(RULE_ID) == 0);
 
         // Panic restore releases everything except what is missing.
         let out = v.run(Op::PanicRestore(zeroize::Zeroizing::new("x".into())));

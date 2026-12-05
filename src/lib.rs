@@ -8,6 +8,7 @@
 //! parses the command line.
 pub mod attempts;
 pub mod cli;
+pub mod console;
 pub mod demo;
 pub mod emergency;
 pub mod engine;
@@ -20,5 +21,6 @@ pub mod shellmenu;
 pub mod standin;
 pub mod strength;
 pub mod sys;
+pub mod traces;
 pub mod ui;
 pub mod util;

@@ -4,29 +4,31 @@
 
 # VeilForge
 
-### Lock or hide files and folders behind one master password.
+### Hide and lock files and folders behind one master password.
 
 A file and folder locker for Windows, written in **Rust**.
-Pick files or folders and lock them, hide them so they cannot be found by name, or leave a stand-in that asks for your password before it opens. Nothing is encrypted or rewritten, so locking is instant and unlocking puts everything back exactly as it was.
+Set a master password, add files and folders to the list, and they are hidden and locked: gone from File Explorer, from Windows Search and from listings that show hidden files. Or keep them in place as locked, read only, unable to run programs, or invisible. Nothing is encrypted or rewritten, so protecting is instant and unlocking puts everything back exactly as it was.
 
 <p>
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows11&logoColor=white" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-B7410E?style=for-the-badge&logo=rust&logoColor=white" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-8B5CF6?style=for-the-badge" />
-  <img alt="EXE size" src="https://img.shields.io/badge/EXE-7.2%20MB-475569?style=for-the-badge" />
+  <img alt="EXE size" src="https://img.shields.io/badge/EXE-7.4%20MB-475569?style=for-the-badge" />
 </p>
 
 <p>
-  <img alt="Modes" src="https://img.shields.io/badge/modes-lock%20%7C%20hide%20%7C%20ask%20on%20open-8B5CF6?style=flat-square" />
+  <img alt="Modes" src="https://img.shields.io/badge/modes-6-8B5CF6?style=flat-square" />
+  <img alt="Command line" src="https://img.shields.io/badge/command%20line-full-8B5CF6?style=flat-square" />
   <img alt="No driver" src="https://img.shields.io/badge/kernel%20driver-none-10C98F?style=flat-square" />
   <img alt="Not encryption" src="https://img.shields.io/badge/files-never%20encrypted%20or%20rewritten-475569?style=flat-square" />
   <img alt="Setup and portable" src="https://img.shields.io/badge/setup%20%2B%20portable-no%20runtimes-10C98F?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-114%20passing-10C98F?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-137%20passing-10C98F?style=flat-square" />
   <img alt="Made by Zheer Khalid" src="https://img.shields.io/badge/made%20by-Zheer%20Khalid-FF5A4E?style=flat-square" />
 </p>
 
-[**Modes**](#-three-ways-to-protect) ·
+[**Modes**](#-six-ways-to-protect) ·
 [**Features**](#-features) ·
+[**Command line**](#%EF%B8%8F-command-line) ·
 [**Screenshots**](#%EF%B8%8F-screenshots) ·
 [**Download**](#-download) ·
 [**What it does not protect against**](#%EF%B8%8F-what-it-does-not-protect-against) ·
@@ -42,15 +44,21 @@ Pick files or folders and lock them, hide them so they cannot be found by name, 
 > [!IMPORTANT]
 > **VeilForge is not encryption.** It keeps files away from normal use of your Windows account: other people at your PC, searches, and curious clicks. It does not stop an administrator, another operating system started on the same PC, or someone who removes the drive. For that, use disk encryption. See [what it does not protect against](#%EF%B8%8F-what-it-does-not-protect-against).
 
-## 🔐 Three ways to protect
+## 🔐 Six ways to protect
+
+The usual way is the first one, and it is what the Protect dialog picks unless you choose otherwise:
+**master password → add to the list → hidden and locked.**
 
 | Mode | What happens | Good for |
 |---|---|---|
+| **Hide and lock** (recommended) | The item is moved into a locked holding folder on the same drive under a random name. Its real name and location then appear nowhere on the disk in the clear: it is not in File Explorer, not in Windows Search, not in `dir /a` and not in Explorer with "show hidden files" on. Optionally the names of everything inside are scrambled too | Things nobody should know are there |
 | **Lock** | The item stays where it is, but Windows refuses to open, list, overwrite or delete it | Keeping something visible but closed |
-| **Hide** | The item is moved into a protected holding folder on the same drive under a random name. Its real name and location then appear nowhere on the disk in the clear, so it cannot be found by name in Explorer, Windows Search or tools that list every file name on the drive | Things nobody should know are there |
-| **Ask on open** | The item is protected, and a stand-in with its original name and icon is left in its place. Double-click it, type the master password, and it opens. It is protected again when you close it | Files you use often |
+| **Ask for password on open** | A stand-in with the original name and icon is left in its place. Double-click it, type the master password, and it opens. It is protected again when you close it | Files you use often |
+| **Read only** | Stays in place and can be opened, listed and copied, but nothing inside can be changed, added, renamed or deleted | Signed documents, finished projects, templates |
+| **Block programs** | Stays in place and works as usual, except that no program inside it can start, including programs saved there later | A Downloads or USB-copy folder |
+| **Invisible** | Stays in place and keeps working for every program, but is marked hidden + system, so Explorer and Windows Search leave it out. **Much weaker than Hide and lock:** `dir /a` and "show protected operating system files" still show it | Things programs must keep using by their path |
 
-For hidden folders, VeilForge can also scramble the names of everything inside.
+**Patterns** protect files by name inside a folder (for example `*.docx; report-*.pdf`), including new matches: VeilForge looks again each time it is unlocked, when you click "Look again now", or with `--rescan`.
 
 ## ✨ Features
 
@@ -60,11 +68,15 @@ For hidden folders, VeilForge can also scramble the names of everything inside.
 
 ### 🗂️ Easy to manage
 - Add files and folders by button or drag and drop
+- **Patterns** such as `*.docx` that also catch files added later, with the number of matches shown before you confirm
 - One list: name, original location, mode, state, size, date
 - Unlock temporarily, unlock for good, lock all, unlock all
 - Groups and search
 - **Kurdish, Arabic and other right-to-left names** shown properly
 - Optional **Lock / Unlock with VeilForge** in the Explorer right-click menu
+- **Clear traces:** removes the item's entries from Recent items, Explorer's recent documents, typed paths and the Run box history (jump lists too, if you allow it)
+- **Export and import the list**, sealed with the master password
+- **Everything from the command line**, for scripts
 
 </td>
 <td width="50%" valign="top">
@@ -95,7 +107,7 @@ For hidden folders, VeilForge can also scramble the names of everything inside.
 ### 🩺 Health check and panic restore
 - Checks that every protected item is where it should be, and repairs what it can
 - **Panic restore:** give the master password and everything is put back, also as `VeilForge.exe --restore-all`
-- The uninstaller offers to restore everything first
+- The uninstaller offers to restore everything first, and **removing VeilForge needs the master password**
 - Refuses to protect Windows, Program Files, your whole user profile and drive roots
 
 </td>
@@ -106,12 +118,20 @@ For hidden folders, VeilForge can also scramble the names of everything inside.
 
 <table>
 <tr>
-<td width="50%" align="center"><b>Choose how to protect</b><br><img src="docs/screenshots/protect.png" alt="Protect dialog" /></td>
+<td width="50%" align="center"><b>Choose how to protect: Hide and lock is the default</b><br><img src="docs/screenshots/protect.png" alt="Protect dialog" /></td>
+<td width="50%" align="center"><b>Read only, Block programs, Invisible</b><br><img src="docs/screenshots/protect-mode.png" alt="Protect dialog with Read only chosen" /></td>
+</tr>
+<tr>
+<td width="50%" align="center"><b>Patterns</b><br><img src="docs/screenshots/patterns.png" alt="Patterns page" /></td>
+<td width="50%" align="center"><b>Protect by pattern, with the match count</b><br><img src="docs/screenshots/pattern.png" alt="Protect by pattern dialog" /></td>
+</tr>
+<tr>
 <td width="50%" align="center"><b>Password prompt on open</b><br><img src="docs/screenshots/prompt.png" alt="Password prompt" /></td>
+<td width="50%" align="center"><b>Health check</b><br><img src="docs/screenshots/health.png" alt="Health check" /></td>
 </tr>
 <tr>
 <td width="50%" align="center"><b>Item details</b><br><img src="docs/screenshots/details.png" alt="Details" /></td>
-<td width="50%" align="center"><b>Health check</b><br><img src="docs/screenshots/health.png" alt="Health check" /></td>
+<td width="50%" align="center"><b>Traces, export and import in Settings</b><br><img src="docs/screenshots/settings-tools.png" alt="Settings with traces and export" /></td>
 </tr>
 <tr>
 <td width="50%" align="center"><b>Unlock VeilForge</b><br><img src="docs/screenshots/unlock.png" alt="Unlock" /></td>
@@ -141,14 +161,34 @@ Get it from the [**latest release**](https://github.com/zheerkhalid/veilforge/re
 |---|---|
 | `VeilForge-Setup.exe` | Per-user installer with shortcuts, the optional right-click menu and an uninstaller |
 | `VeilForge-x.y.z-portable-x64.zip` | Portable: unzip and run. The list of protected items lives next to the EXE |
-| `VeilForge.exe` | The bare 7.2 MB EXE |
+| `VeilForge.exe` | The bare 7.4 MB EXE |
 
 **There is no password recovery.** Without the master password VeilForge cannot tell which hidden item is which. Print the emergency sheet, and unlock everything before you reinstall Windows or move a drive to another PC.
 
 > [!NOTE]
-> **Version 1.1** adds a hotkey that locks everything, a wrong-password log, proper Kurdish and Arabic names and more. See the [changelog](CHANGELOG.md). Items protected with 1.0.0 stay protected and open as before.
+> **Version 1.2** adds Read only, Block programs and Invisible, patterns, clearing traces, a full command line, export and import, and a password for uninstalling. See the [changelog](CHANGELOG.md). Items protected with 1.0 and 1.1 stay protected and open as before.
 >
-> **What has been tested, and how.** The protection engine, crash recovery, the password-on-open flow and the upgrade from 1.0.0 (a folder that 1.0.0 left protected, taken over and restored by 1.1) have been tested by running them, in temporary folders. What the main window's buttons do, and locking again after idle time, on a Windows lock and on sleep, are tested by running the same code the buttons and Windows messages reach, without a person clicking. Not yet done by hand: clicking through the window with a mouse, locking or sleeping a real PC, and running the installer. Try it on copies of files first.
+> **What has been tested, and how.** Every mode (protect, check that what should be refused is refused, restore exactly), crash recovery for every mode, patterns, export and import, clearing traces (against a temporary folder and a temporary registry key) and the upgrade from 1.0.0 are tested by running them, in temporary folders. The command line was run against a temporary data folder. Not yet done by hand: clicking through the window with a mouse, locking or sleeping a real PC, starting in Safe Mode, and running the installer. Try it on copies of files first.
+
+## ⌨️ Command line
+
+Every command that needs it asks for the master password in a small password window. A script can instead pass `--password-stdin` and write the password as the first line of standard input. **The password is never a command-line argument**, because other programs can read those.
+
+| Command | What it does |
+|---|---|
+| `VeilForge.exe --protect <path>... [--mode hide\|lock\|ask\|read-only\|no-run\|invisible]` | Protect files or folders (`hide`, which is Hide and lock, unless you choose) |
+| `VeilForge.exe --protect <folder> --mask "*.docx;*.pdf" [--subfolders]` | Protect by pattern, now and at every later look |
+| `VeilForge.exe --unlock <path> --for-good` | Unlock and put back as it was, and take it off the list |
+| `VeilForge.exe --list` | Show what is protected: mode, state, place |
+| `VeilForge.exe --status` | How many items, how many open, problems found |
+| `VeilForge.exe --lock-all` | Lock every item that is open for now. With VeilForge running, it does this without a password; otherwise it asks for it |
+| `VeilForge.exe --rescan` | Look for new pattern matches and protect them |
+| `VeilForge.exe --clear-traces [--jump-lists]` | Remove traces of protected items (see above) |
+| `VeilForge.exe --export <file> [--with-settings]` / `--import <file>` | Export or import the list, sealed with the master password |
+| `VeilForge.exe --restore-all` | Put everything back |
+| `VeilForge.exe --uninstall-check` | Ask for the master password; used by the uninstaller |
+
+Exit codes: `0` done, `1` cancelled or wrong password, `2` partly done (some items failed), `3` wrong usage, `4` nothing set up yet (no master password), or none of the paths is in the list. `VeilForge.exe --help` lists everything.
 
 ## ⚠️ What it does not protect against
 
@@ -156,9 +196,20 @@ Get it from the [**latest release**](https://github.com/zheerkhalid/veilforge/re
 - **Another operating system** started on the same PC, or the drive connected to another computer.
 - **Disk tools** that read the drive directly can still read the contents; the files are not encrypted. A hidden item's original name is not on the disk in the clear, but its contents are.
 - **A locked (not hidden) item can still be renamed or moved** to another folder on the same drive. It stays unreadable, and VeilForge reports it as missing. Use Hide where that matters.
-- **Traces elsewhere:** backups, recent-files lists, thumbnail caches and the file system's change journal may still mention a name.
+- **Traces elsewhere:** "Clear traces" removes recent items, recent documents, typed paths and Run box entries. Backups, the thumbnail cache, other programs' own history and the file system's change journal may still mention a name.
+- **The holding folder can be seen** by someone who turns on "show protected operating system files": one entry `$Store` at the top of a drive with hidden items (`VeilForge.sys` if it was made by an older version). It cannot be opened, and its name does not say what is in it or which program made it, but that it exists is visible.
+- **Block programs** stops programs and libraries, not scripts: a `.bat` or `.ps1` file is read by an interpreter that lives elsewhere.
+- **Invisible** only marks the item; anyone who lists everything sees it.
+- **Safe Mode:** every mode is stored in the file system (permissions, attributes, location), so nothing has to run for it to apply, and it stays in force in Safe Mode too. As always, an administrator can take ownership there. (This follows from how NTFS works; it has not been tried by starting a PC in Safe Mode.)
 - **Ask on open** leaves a stand-in that necessarily shows the original name.
 - Needs NTFS for full protection; cloud-synced and network folders get a warning, because sync clients see a hidden file as deleted.
+
+## 🚫 What it does not do
+
+- **It never encrypts or rewrites your files.** Only VeilForge's own list (and an exported list) is encrypted.
+- **No trusted programs.** Letting chosen programs reach protected items while everything else is refused needs a file-system driver in the Windows kernel. VeilForge has no driver, on purpose (nothing that can crash Windows or block an update), so protection applies to every program alike. Unlock an item for now when a program needs it.
+- **No remote or web management.** VeilForge cannot be controlled from a browser or another PC. Opening a network door into the program that guards your files would be a risk of its own.
+- **No password recovery.** See above.
 
 More in [`docs/HOW-IT-WORKS.md`](docs/HOW-IT-WORKS.md).
 
@@ -177,7 +228,6 @@ cargo test
 | Command | What it does |
 |---|---|
 | `VeilForge.exe --demo` | Invented items; nothing on the PC changes |
-| `VeilForge.exe --restore-all` | Put everything back, after asking for the master password |
 | `VeilForge.exe --lock-now` | Tell the running VeilForge to lock everything now |
 | `VeilForge.exe --selftest` | Protect, check and restore generated files in a temp folder, in every mode |
 

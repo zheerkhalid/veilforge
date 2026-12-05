@@ -11,22 +11,21 @@ fn esc(text: &str) -> String {
 }
 
 /// Name of the per-drive holding folder (at the top of each drive).
-pub const HOLD_FOLDER: &str = "VeilForge.sys";
+pub const HOLD_FOLDER: &str = crate::engine::hold::HOLD_NAME;
 
 /// The sheet as a self-contained HTML page (no scripts, no external files).
 ///
 /// `data_dir` is where the encrypted list of protected items lives and
-/// `volumes` are the drive roots (`D:\`) that hold hidden items right now.
+/// `holds` are the holding folders (`D:\$Store`) that hold hidden items right now.
 /// The function takes no password on purpose: there is nothing it could leak.
-pub fn html(data_dir: &str, volumes: &[String], now: i64) -> String {
-    let mut drives: Vec<String> = volumes
+pub fn html(data_dir: &str, holds: &[String], now: i64) -> String {
+    let mut drives: Vec<String> = holds
         .iter()
         .filter(|v| !v.trim().is_empty())
         .map(|v| {
-            let root = v.trim_end_matches('\\');
             format!(
-                "<li><span class=\"mono\">{}\\{HOLD_FOLDER}</span></li>",
-                esc(root)
+                "<li><span class=\"mono\">{}</span></li>",
+                esc(v.trim_end_matches('\\'))
             )
         })
         .collect();
@@ -94,16 +93,21 @@ mod tests {
     fn sheet_is_escaped_and_holds_no_password() {
         let page = html(
             "C:\\Users\\a<b>\\AppData\\Roaming\\VeilForge",
-            &["D:\\".to_string(), "C:\\".to_string(), "D:\\".to_string()],
+            &[
+                "D:\\$Store".to_string(),
+                "C:\\VeilForge.sys".to_string(),
+                "D:\\$Store\\".to_string(),
+            ],
             0,
         );
         assert!(page.contains("a&lt;b&gt;"));
         assert!(!page.contains("a<b>"));
         assert!(!page.contains("<script"));
         assert!(!page.contains("<input"));
-        assert_eq!(page.matches("VeilForge.sys</span></li>").count(), 2);
+        assert_eq!(page.matches("$Store</span></li>").count(), 1);
+        assert_eq!(page.matches("VeilForge.sys</span></li>").count(), 1);
         assert!(page.contains("C:\\VeilForge.sys"));
-        assert!(page.contains("D:\\VeilForge.sys"));
+        assert!(page.contains("D:\\$Store"));
         assert!(page.contains("Panic restore"));
         assert!(page.contains("--restore-all"));
         assert!(page.contains("Rebuild from recovery copies"));

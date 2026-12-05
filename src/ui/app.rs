@@ -65,6 +65,10 @@ pub const VIEWS: &[&str] = &[
     "settings-log",
     "notice",
     "kurdish",
+    "protect-mode",
+    "pattern",
+    "patterns",
+    "settings-tools",
 ];
 
 /// How the map was opened.
@@ -84,6 +88,8 @@ pub enum Msg {
     /// A periodic look at the map (`None`: it was busy or locked).
     Snapshot(Option<Snapshot>),
     Precheck(u64, usize, Box<Precheck>),
+    /// How many names a pattern matches (generation, (count, more than that)).
+    MatchCount(u64, Result<(usize, bool), String>),
     /// Something happened in the background (auto-lock, re-lock): a toast,
     /// and the list should be read again.
     Background(String, bool),
@@ -878,7 +884,14 @@ impl App {
                     ),
                     UnlockKind::Open => {}
                 }
+                // Pattern rules look for new matches each time the list is opened.
+                let rescan = !self.sh.demo && !main.snap.rules.is_empty();
                 self.screen = Screen::Main(Box::new(main));
+                if rescan {
+                    if let Screen::Main(main) = &mut self.screen {
+                        main.start(ctx, &mut self.sh, super::ops::Op::Rescan);
+                    }
+                }
                 self.offer_pending(ctx);
             }
             Go::Lock => {

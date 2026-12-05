@@ -48,6 +48,22 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
+    // The full command line (protect, unlock for good, list, status, ...).
+    if let Some(parsed) = veilforge::console::parse(&args) {
+        attach_console();
+        // A blank line first: the console prompt may already be printed.
+        println!();
+        let code = match parsed {
+            Ok(p) => veilforge::console::run(p, window_icon()),
+            Err(e) => {
+                println!("{e}
+
+{}", veilforge::cli::USAGE);
+                veilforge::console::EXIT_USAGE
+            }
+        };
+        std::process::exit(code);
+    }
     if has("--lock-now") {
         // Nothing is locked from here: the running VeilForge does it.
         let told = veilforge::sys::broadcast_lock_now(true);

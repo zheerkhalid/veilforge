@@ -1,7 +1,7 @@
 ; VeilForge installer (Inno Setup 6). Per-user: no administrator rights needed.
 
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.2.0"
 #endif
 ; Where cargo put the build (scripts/package.ps1 passes CARGO_TARGET_DIR).
 #ifndef TargetDir
@@ -78,11 +78,18 @@ Filename: "{app}\VeilForge.exe"; Description: "{cm:LaunchProgram,VeilForge}"; Fl
 
 [Code]
 // Uninstalling while items are still protected would leave them locked or
-// hidden with no program to bring them back. So the uninstaller first runs
-// "VeilForge.exe --restore-all --uninstall", which asks for the master
-// password and puts everything back exactly as it was.
-//   exit code 0: nothing is protected (any more) -> uninstall continues
-//   anything else: cancelled, or some items could not be restored
+// hidden with no program to bring them back, and anybody could remove
+// VeilForge to get rid of its protection. So removing it needs the master
+// password, one way or the other:
+//
+// 1. "VeilForge.exe --restore-all --uninstall" asks for the master password
+//    and puts everything back exactly as it was.
+//      exit code 0: nothing is protected (any more) -> uninstall continues
+// 2. If that did not happen (cancelled, or some items could not be put back),
+//    uninstalling anyway still needs the master password:
+//    "VeilForge.exe --uninstall-check" asks for it.
+//      exit code 0: the password was right (or no password was ever set)
+//      anything else: the uninstall stops, nothing is removed.
 function InitializeUninstall(): Boolean;
 var
   ResultCode: Integer;
@@ -95,7 +102,8 @@ begin
   if UninstallSilent then
   begin
     // No questions can be asked: never remove the program while the map exists.
-    if FileExists(ExpandConstant('{userappdata}\VeilForge\map.vfm')) then
+    if FileExists(ExpandConstant('{userappdata}\VeilForge\map.vfm')) or
+       FileExists(ExpandConstant('{app}\map.vfm')) then
       Result := False;
     exit;
   end;
@@ -108,11 +116,21 @@ begin
   end;
   if not Exec(Exe, '--restore-all --uninstall', '', SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
     ResultCode := -1;
+  if ResultCode = 0 then
+    exit;
+  if MsgBox('Not everything was restored (the restore was cancelled, or some items could not be put back).' + #13#10#13#10 +
+            'If you uninstall now, items that are still protected STAY locked or hidden. They are not lost: install VeilForge again and enter your master password to restore them.' + #13#10#13#10 +
+            'Uninstalling anyway needs the master password. Continue?', mbError, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+  begin
+    Result := False;
+    exit;
+  end;
+  if not Exec(Exe, '--uninstall-check', '', SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+    ResultCode := -1;
   if ResultCode <> 0 then
   begin
-    Result := MsgBox('Not everything was restored (the restore was cancelled, or some items could not be put back).' + #13#10#13#10 +
-                     'If you uninstall now, items that are still protected STAY locked or hidden. They are not lost: install VeilForge again and enter your master password to restore them.' + #13#10#13#10 +
-                     'Uninstall anyway?', mbError, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    MsgBox('VeilForge was not removed: the master password was not given.', mbInformation, MB_OK);
+    Result := False;
   end;
 end;
 

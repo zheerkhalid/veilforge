@@ -46,6 +46,9 @@ fn a_map_written_by_1_0_0_opens_unchanged() {
             .unwrap_or_else(|| panic!("{name} is in the map"))
     };
     assert_eq!(vault.items().len(), 5);
+    // Fields added in 1.2 read as their defaults from a 1.0 map.
+    assert!(vault.rules().is_empty());
+    assert!(vault.items().iter().all(|i| i.rule.is_none()));
 
     let locked = item("Locked letter.txt");
     assert_eq!((locked.mode, locked.kind), (Mode::Lock, Kind::File));

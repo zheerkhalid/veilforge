@@ -29,6 +29,9 @@ pub fn mode_color(p: &Palette, mode: Mode) -> Color32 {
         Mode::Lock => p.muted,
         Mode::Hide => p.accent,
         Mode::Ask => p.info,
+        Mode::ReadOnly => p.ok,
+        Mode::NoRun => p.warn,
+        Mode::Invisible => p.faint,
     }
 }
 
@@ -39,6 +42,9 @@ pub fn mode_sentence(item: &Item) -> &'static str {
         (Mode::Hide, _) => "Hidden: moved out of its folder into the holding folder under a random name.",
         (Mode::Ask, true) => "Asks for the password on open: a stand-in with the same name is in its place, and the real item is hidden.",
         (Mode::Ask, false) => "Asks for the password on open: a stand-in with the same name sits next to it, and the real item is locked in place.",
+        (Mode::ReadOnly, _) => "Read only: it can be opened and copied, but nothing in it can be changed, added, renamed or deleted.",
+        (Mode::NoRun, _) => "Programs blocked: everything can be used as usual, but programs inside cannot be started.",
+        (Mode::Invisible, _) => "Invisible: still in its place and usable by its path, but File Explorer and Windows Search leave it out. Weaker than hiding.",
     }
 }
 
@@ -1404,7 +1410,7 @@ mod tests {
         assert_eq!(plan.len(), 3, "nothing in the sandbox is refused");
 
         // "Protect": everything is hidden (the usual way) and listed.
-        main.start(&ctx, &mut sh, Op::Protect(plan));
+        main.start(&ctx, &mut sh, Op::Protect(plan, None));
         assert!(main.busy());
         pump(&mut main, &mut sh, &ctx, &rx, idle);
         assert!(main.dialog.is_none(), "no problems to report");

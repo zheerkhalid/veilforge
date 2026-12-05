@@ -183,6 +183,22 @@ pub fn create(exe: &Path, id: &str, original: &Path, is_folder: bool) -> Result<
     Ok(lnk)
 }
 
+/// A plain shortcut to `target` (tests of the trace cleaning use it to make
+/// "recent items" of their own in a temp folder).
+pub fn shortcut(lnk: &Path, target: &Path) -> Result<(), String> {
+    let _com = Com::enter();
+    // SAFETY: standard IShellLinkW / IPersistFile use with NUL-terminated strings.
+    let saved: windows::core::Result<()> = unsafe {
+        (|| {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(PCWSTR(wide(target.as_os_str()).as_ptr()))?;
+            let file: IPersistFile = link.cast()?;
+            file.Save(PCWSTR(wide(lnk.as_os_str()).as_ptr()), BOOL(1))
+        })()
+    };
+    saved.map_err(|e| e.message().to_string())
+}
+
 fn long(path: &Path) -> PathBuf {
     let s = path.to_string_lossy();
     if s.starts_with(r"\\?\") {

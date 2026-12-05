@@ -525,6 +525,8 @@ mod tests {
             hold_path: None,
             standin: standin.map(str::to_string),
             reduced: false,
+            deep: false,
+            rule: None,
             saved: Saved::default(),
             children: Vec::new(),
             extra: Extra::default(),

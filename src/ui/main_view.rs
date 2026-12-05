@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 pub enum Tab {
     Items,
     Health,
+    Patterns,
     Settings,
     About,
 }
@@ -86,6 +87,8 @@ pub struct Main {
     /// Show the end of the Settings page (the `settings-log` view), until
     /// the user scrolls or clicks.
     pub(super) settings_at_end: bool,
+    /// Screenshots: scroll Settings to the traces and export cards.
+    pub(super) settings_at_tools: bool,
 }
 
 impl Main {
@@ -118,6 +121,7 @@ impl Main {
             attempt_notice: None,
             attempt_log: None,
             settings_at_end: false,
+            settings_at_tools: false,
         }
     }
 
@@ -196,6 +200,13 @@ impl Main {
                     dlg.checked(index, *pre, &sh.settings);
                 }
             }
+            Msg::MatchCount(generation, found) => {
+                if let Some(Dialog::Pattern(dlg)) = &mut self.dialog {
+                    if dlg.generation == generation {
+                        dlg.count = Some(found);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -270,13 +281,16 @@ impl Main {
         }
         if let Some(error) = outcome.fatal {
             let wrong = matches!(error, Error::WrongPassword);
-            if wrong {
+            // An import file may be sealed with an older password: not a wrong master password.
+            if wrong && kind != OpKind::Import {
                 self.attempts.failed();
                 if !sh.demo {
                     crate::attempts::record_failure(
                         &sh.data_dir,
                         if kind == OpKind::ChangePassword {
                             crate::attempts::Place::ChangePassword
+                        } else if kind == OpKind::Export {
+                            crate::attempts::Place::Window
                         } else {
                             crate::attempts::Place::Restore
                         },
@@ -311,6 +325,11 @@ impl Main {
                 sh.toast(kind.success(1), false);
             }
             OpKind::ImportRecovery => sh.toast(kind.success(outcome.count), outcome.count == 0),
+            OpKind::ClearTraces | OpKind::Import if failures == 0 => {
+                sh.toast(kind.success(outcome.count), false)
+            }
+            // Looking again when the list is opened is quiet when nothing is new.
+            OpKind::Rescan if outcome.lines.is_empty() => {}
             OpKind::PanicRestore => {
                 self.attempts = Attempts::default();
                 self.checked.clear();
@@ -607,7 +626,7 @@ impl Main {
                     Some(h) => h.iter().filter(|l| !l.problem.is_empty()).count(),
                     None => self.snap.problem_count(),
                 };
-                let items: [(Tab, Icon, &str, Option<usize>); 4] = [
+                let items: [(Tab, Icon, &str, Option<usize>); 5] = [
                     (
                         Tab::Items,
                         Icon::LOCK,
@@ -615,6 +634,12 @@ impl Main {
                         Some(self.snap.items.len()),
                     ),
                     (Tab::Health, Icon::HEALTH, "Health check", Some(problems)),
+                    (
+                        Tab::Patterns,
+                        Icon::SEARCH,
+                        "Patterns",
+                        Some(self.snap.rules.len()),
+                    ),
                     (Tab::Settings, Icon::SETTINGS, "Settings", None),
                     (Tab::About, Icon::INFO, "About", None),
                 ];
@@ -661,7 +686,7 @@ impl Main {
                     );
                     if let Some(n) = count {
                         let warn = tab == Tab::Health && n > 0;
-                        if tab != Tab::Health || n > 0 {
+                        if !matches!(tab, Tab::Health | Tab::Patterns) || n > 0 {
                             ui.painter().text(
                                 rect.right_center() - vec2(12.0, 1.0),
                                 Align2::RIGHT_CENTER,
@@ -852,6 +877,7 @@ impl Main {
             .show(ctx, |ui| match self.tab {
                 Tab::Items => self.items_ui(ui, sh),
                 Tab::Health => self.health_ui(ui, sh),
+                Tab::Patterns => self.patterns_ui(ui, sh),
                 Tab::Settings => self.settings_ui(ui, sh),
                 Tab::About => self.about_ui(ui, sh, logo),
             });
@@ -920,6 +946,24 @@ pub fn demo_screen(view: &str, sh: &mut Shared) -> Screen {
             dlg.set_group("Work");
             main.dialog = Some(Dialog::Protect(Box::new(dlg)));
         }
+        // The Protect dialog with one of the 1.2 modes chosen.
+        "protect-mode" => {
+            let paths = vec![PathBuf::from(r"D:\Work\Price lists")];
+            let mut dlg = super::protect::ProtectDlg::new(paths.clone(), &sh.settings);
+            dlg.checked(0, crate::demo::precheck(&paths[0]), &sh.settings);
+            dlg.mode = crate::model::Mode::ReadOnly;
+            main.dialog = Some(Dialog::Protect(Box::new(dlg)));
+        }
+        "patterns" => main.tab = Tab::Patterns,
+        "pattern" => {
+            main.tab = Tab::Patterns;
+            let mut dlg = super::patterns::PatternDlg::new(
+                r"C:\Users\alex\Documents\Letters".into(),
+            );
+            dlg.patterns = "*.docx; report-*.pdf".into();
+            dlg.group = "Work".into();
+            main.dialog = Some(Dialog::Pattern(Box::new(dlg)));
+        }
         "prompt" => main.dialog = Some(Dialog::PromptPreview(Box::default())),
         "health" | "panic" => {
             main.tab = Tab::Health;
@@ -929,6 +973,10 @@ pub fn demo_screen(view: &str, sh: &mut Shared) -> Screen {
             }
         }
         "settings" => main.tab = Tab::Settings,
+        "settings-tools" => {
+            main.tab = Tab::Settings;
+            main.settings_at_tools = true;
+        }
         // The lower half of the Settings page: hotkeys, wrong-password log.
         "settings-log" => {
             main.tab = Tab::Settings;

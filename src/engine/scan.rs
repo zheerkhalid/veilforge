@@ -21,6 +21,8 @@ pub struct Scan {
     pub children: Vec<ChildRename>,
     /// (relative path, is folder, DACL) of every child that is not a link.
     pub acls: Vec<(String, bool, String)>,
+    /// Attribute bits of every child that is not a link (Invisible, deep).
+    pub marks: Vec<ChildAttributes>,
 }
 
 pub struct ScanOptions<'a> {
@@ -30,6 +32,8 @@ pub struct ScanOptions<'a> {
     pub scramble: bool,
     /// Fail with `InUse` when a file inside is open in another program.
     pub probe: bool,
+    /// Record every child's attribute bits (Invisible, deep).
+    pub marks: bool,
     /// Source of random names (injectable so that tests can force collisions).
     pub names: &'a mut dyn FnMut() -> String,
 }
@@ -94,6 +98,12 @@ pub fn scan(root: &Path, opts: &mut ScanOptions, out: &mut Scan) -> Result<()> {
             if link {
                 out.links += 1;
                 continue;
+            }
+            if opts.marks {
+                out.marks.push(ChildAttributes {
+                    path: rel.clone(),
+                    attributes: e.stat.attributes,
+                });
             }
             if opts.acl {
                 let sddl = win::get_sddl(&path, false).map_err(|err| acl::acl_error(&path, err))?;

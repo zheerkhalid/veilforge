@@ -3,6 +3,14 @@
 What changed in each version of VeilForge, in plain words.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.2] - 2026-12-19
+
+Everything protected with earlier versions stays protected and opens as before.
+
+### Changed
+
+- Updated dependencies: security fixes (serde_json, url) and replacements for yanked crate versions (serde, pin-project-lite, owned_ttf_parser). VeilForge works exactly as before.
+
 ## [1.3.1] - 2026-12-06
 
 Everything protected with earlier versions stays protected and opens as before.

@@ -23,7 +23,7 @@ use crate::ui::prompt::{self, PromptSpec};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// What the command line named.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -441,7 +441,7 @@ fn watch_and_lock(session: &mut Session, launched: Launched, settings: &Settings
     let is_folder = session.kind == Kind::Folder;
     let mut tick: u64 = 0;
     let stop = loop {
-        std::thread::sleep(Duration::from_millis(500));
+        sys::pump_messages(500);
         tick += 1;
         while let Ok(event) = rx.try_recv() {
             match event {
@@ -501,7 +501,7 @@ fn watch_and_lock(session: &mut Session, launched: Launched, settings: &Settings
                          soon as it is free.",
                     );
                 }
-                std::thread::sleep(Duration::from_secs(if urgent { 1 } else { 3 }));
+                sys::pump_messages(if urgent { 1000 } else { 3000 });
             }
             Err(e) => {
                 sys::message_box(

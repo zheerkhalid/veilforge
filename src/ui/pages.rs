@@ -4,7 +4,7 @@
 use super::app::Shared;
 use super::dialogs::Dialog;
 use super::list::{page_header, state_color};
-use super::main_view::Main;
+use super::main_view::{Filter, Main, Tab};
 use super::ops::Op;
 use super::start::paint_logo;
 use super::theme::{pal, regular, semibold, Icon};
@@ -279,6 +279,7 @@ impl Main {
         // ---- Lines ------------------------------------------------------------------
         const PANIC_H: f32 = 132.0;
         let mut repair: Option<String> = None;
+        let mut show: Option<String> = None;
         let list_h = (ui.available_height() - PANIC_H - 14.0).max(120.0);
         Frame::new()
             .fill(p.card)
@@ -365,7 +366,26 @@ impl Main {
                                 line.state.label(),
                                 state_color(&p, line.state),
                             );
-                            if !fine {
+                            if line.state == State::Missing {
+                                let button = Rect::from_min_size(
+                                    pos2(rect.right() - 104.0, rect.top() + 8.0),
+                                    vec2(94.0, 34.0),
+                                );
+                                let widget =
+                                    egui::Button::new(RichText::new("Options").color(p.text))
+                                        .fill(egui::Color32::TRANSPARENT)
+                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                        .corner_radius(CornerRadius::same(8));
+                                if ui
+                                    .put(button, widget)
+                                    .on_hover_text(
+                                        "Look for it, or take it off the list",
+                                    )
+                                    .clicked()
+                                {
+                                    show = Some(line.id.clone());
+                                }
+                            } else if !fine {
                                 let button = Rect::from_min_size(
                                     pos2(rect.right() - 104.0, rect.top() + 8.0),
                                     vec2(94.0, 34.0),
@@ -447,6 +467,14 @@ impl Main {
 
         if again {
             self.health = None;
+        }
+        if let Some(id) = show {
+            // The details panel has the buttons for a missing item.
+            self.tab = Tab::Items;
+            self.filter = Filter::All;
+            self.search.clear();
+            self.group_edit = None;
+            self.selected = Some(id);
         }
         if repair_all {
             self.start(&ctx, sh, Op::Repair(repairable));
@@ -743,7 +771,7 @@ impl Main {
                             ui,
                             Icon::INFO,
                             p.warn,
-                            "With no tray icon and no hotkey, closing the window quits VeilForge. Items you opened temporarily then stay open until you start it again.",
+                            "With no tray icon and no hotkey, closing the window quits VeilForge. Items you opened temporarily are locked again then, unless both kinds of automatic locking are off.",
                         );
                     }
                 });

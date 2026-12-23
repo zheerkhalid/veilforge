@@ -59,6 +59,12 @@ pub fn read(bytes: &[u8], password: &str) -> Result<Export> {
         .map_err(|_| Error::Corrupt("The export file is damaged.".into()))
 }
 
+/// Writes an export file. An older file of that name is only replaced once the
+/// new one is completely on the disk.
+pub fn write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    super::store::write_atomic(path, bytes)
+}
+
 impl Vault {
     /// The whole list, sealed with the master password (which is checked first).
     pub fn export_list(

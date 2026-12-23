@@ -20,6 +20,8 @@ pub enum ConfirmAction {
     Release(Vec<String>),
     /// Unlock temporarily.
     OpenTemp(Vec<String>),
+    /// Take a missing item off the list.
+    Forget(String),
     /// "Open in File Explorer" on a locked item: unlock it for now, then open it.
     OpenTempAndReveal(String),
 }
@@ -204,6 +206,7 @@ fn results_ui(ui: &mut Ui, dlg: &ResultsDlg) -> (bool, bool) {
             (0, _) if dlg.kind == OpKind::ChangeMode => {
                 "None of them could be changed. Each keeps its old mode.".to_string()
             }
+            (0, 1) if matches!(dlg.kind, OpKind::Find | OpKind::Forget) => String::new(),
             (0, _) => "None of them worked. Nothing was changed for the items below.".to_string(),
             _ => format!(
                 "{worked} worked, {failed} did not. Items that did not work were left as they were."
@@ -762,6 +765,7 @@ impl Main {
                 op = Some(match action {
                     ConfirmAction::Release(ids) => Op::Release(ids),
                     ConfirmAction::OpenTemp(ids) => Op::OpenTemp(ids),
+                    ConfirmAction::Forget(id) => Op::Forget(vec![id]),
                     ConfirmAction::OpenTempAndReveal(id) => {
                         self.pending_reveal = Some(id.clone());
                         Op::OpenTemp(vec![id])
@@ -820,10 +824,15 @@ impl Main {
                 // A change of mode can stop between items; what is done stays done.
                 if let Some(flag) = &cancel {
                     ui.add_space(8.0);
+                    let finding = job.kind == OpKind::Find;
                     if ops::stopped(flag) {
                         ui.label(
-                            RichText::new("Stopping after this item…").size(13.0).color(p.warn),
+                            RichText::new(if finding { "Stopping…" } else { "Stopping after this item…" }).size(13.0).color(p.warn),
                         );
+                    } else if finding {
+                        if widgets::ghost_button(ui, "Stop looking").clicked() {
+                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
                     } else if widgets::ghost_button(ui, "Stop after this item")
                         .on_hover_text("Items already changed stay changed; the rest keep their old mode.")
                         .clicked()

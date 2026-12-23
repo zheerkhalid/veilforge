@@ -2596,3 +2596,209 @@ fn rescan_leaves_matches_inside_protected_items_alone() {
 // Changing the mode of protected items (1.3).
 #[path = "tests_change.rs"]
 mod change;
+
+/// The backup that is used after damage is older than the last things done:
+/// where an item is now is taken from its recovery copy.
+#[test]
+fn an_older_backup_still_finds_items_locked_again_since() {
+    let (sb, env) = sandbox("stalebackup");
+    let work = sb.path().join("work");
+    let a = Fixture::tree(&work, "Album");
+    let b = Fixture::file(&work, "open.txt", b"opened after the backup");
+    let sa = a.snapshot();
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let ib = v.protect(&b.root, &opts(Mode::Hide), &mut quiet()).unwrap();
+    let ia = v.protect(&a.root, &opts(Mode::Hide), &mut quiet()).unwrap();
+    v.open_temporarily(&ia, &mut quiet()).unwrap();
+    // A new random name in the holding folder, known to the newest map only.
+    v.relock(&ia, &mut quiet()).unwrap();
+    drop(v);
+    let map = env.data_dir.join(store::MAP_FILE);
+    std::fs::write(&map, b"garbage").unwrap();
+    let mut v = Vault::open(env.clone(), PW).unwrap();
+    assert!(v.opened_from_backup());
+    assert_eq!(v.state(&ia), State::Locked);
+    assert!(v.health().iter().all(|h| h.problem.is_empty()), "{:?}", v.health());
+    // The other way round: the backup says locked, the item is open.
+    v.open_temporarily(&ib, &mut quiet()).unwrap();
+    drop(v);
+    std::fs::write(&map, b"garbage").unwrap();
+    let mut v = Vault::open(env.clone(), PW).unwrap();
+    assert_eq!(v.state(&ib), State::Open);
+    assert_eq!(v.items().len(), 2);
+    v.release(&ia, &mut quiet()).unwrap();
+    v.release(&ib, &mut quiet()).unwrap();
+    a.assert_restored(&sa);
+    assert_eq!(std::fs::read(&b.root).unwrap(), b"opened after the backup");
+}
+
+/// A backup program that has the list open for a moment is not damage.
+#[test]
+fn a_list_another_program_has_open_is_not_taken_for_a_damaged_one() {
+    let (sb, env) = sandbox("heldmap");
+    let a = Fixture::file(&sb.path().join("work"), "a.txt", b"a");
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    v.protect(&a.root, &opts(Mode::Lock), &mut quiet()).unwrap();
+    drop(v);
+    let map = env.data_dir.join(store::MAP_FILE);
+    let before = std::fs::read(&map).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&map)
+        .unwrap();
+    assert!(matches!(Vault::open(env.clone(), PW), Err(Error::Busy(_))));
+    drop(held);
+    assert_eq!(std::fs::read(&map).unwrap(), before);
+    // Let go of in time: opened as if nothing had been.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&map)
+        .unwrap();
+    let free = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        drop(held);
+    });
+    let mut v = Vault::open(env.clone(), PW).unwrap();
+    free.join().unwrap();
+    assert!(!v.opened_from_backup());
+    let id = v.items()[0].id.clone();
+    v.release(&id, &mut quiet()).unwrap();
+}
+
+/// A change of password that cannot be written leaves the old one in force,
+/// also for what this window saves afterwards.
+#[test]
+fn a_password_change_that_fails_keeps_the_old_password() {
+    let (sb, env) = sandbox("pwfail");
+    let a = Fixture::file(&sb.path().join("work"), "a.txt", b"a");
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v.protect(&a.root, &opts(Mode::Lock), &mut quiet()).unwrap();
+    let map = env.data_dir.join(store::MAP_FILE);
+    // Readable, but it cannot be replaced.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&map)
+        .unwrap();
+    assert!(v.change_password(PW, "another long password").is_err());
+    drop(held);
+    assert!(v.verify_password(PW));
+    v.set_group(&id, "Work").unwrap();
+    drop(v);
+    let mut v = Vault::open(env.clone(), PW).unwrap();
+    assert!(!v.opened_from_backup());
+    assert_eq!(v.items()[0].group, "Work");
+    v.release(&id, &mut quiet()).unwrap();
+}
+
+/// Locked items that were renamed or moved in File Explorer are found and
+/// put back as they were, at their new place; what is gone can be forgotten.
+#[test]
+fn missing_items_are_found_again_or_forgotten() {
+    let never = AtomicBool::new(false);
+    for mode in [Mode::Lock, Mode::ReadOnly, Mode::NoRun, Mode::Invisible, Mode::Ask] {
+        let (sb, env) = sandbox("missing");
+        let work = sb.path().join("work");
+        std::fs::create_dir_all(work.join("elsewhere\\deep")).unwrap();
+        let a = Fixture::tree(&work, "Album");
+        let sa = a.snapshot();
+        let mut v = Vault::create(env.clone(), PW).unwrap();
+        let mut o = opts(mode);
+        o.ask_hidden = false;
+        let id = v.protect(&a.root, &o, &mut quiet()).unwrap();
+        assert!(v.forget(&id).is_err(), "{mode:?}: it is still there");
+        assert!(v.found_at(&id, &a.root).is_err());
+        let place = work.join("elsewhere\\deep\\Old album");
+        match win::rename(&a.root, &place) {
+            Ok(()) => {}
+            // Read only refuses the rename itself, as it should.
+            Err(_) if mode == Mode::ReadOnly => {
+                v.release(&id, &mut quiet()).unwrap();
+                continue;
+            }
+            Err(e) => panic!("{mode:?}: {e}"),
+        }
+        assert_eq!(v.state(&id), State::Missing, "{mode:?}");
+        // Something else is not taken for it.
+        std::fs::create_dir(work.join("other")).unwrap();
+        assert!(v.found_at(&id, &work.join("other")).is_err());
+        let found = v.look_for(&id, &never, &mut quiet()).unwrap();
+        assert_eq!(found, place, "{mode:?}");
+        v.found_at(&id, &found).unwrap();
+        assert_eq!(v.state(&id), State::Locked, "{mode:?}");
+        assert!(v.health()[0].problem.is_empty(), "{:?}", v.health());
+        assert_eq!(v.items()[0].name, "Old album");
+        if mode == Mode::Ask {
+            assert!(!work.join("Album.lnk").exists());
+            assert!(work.join("elsewhere\\deep\\Old album.lnk").exists());
+        }
+        drop(v);
+        let mut v = Vault::open(env.clone(), PW).unwrap();
+        v.release(&id, &mut quiet()).unwrap();
+        win::rename(&place, &a.root).unwrap();
+        a.assert_restored(&sa);
+
+        // Opened, and deleted meanwhile: nothing to find, so it is forgotten.
+        let b = Fixture::file(&work, "gone.txt", b"gone");
+        let mut o = opts(mode);
+        o.ask_hidden = false;
+        let id = v.protect(&b.root, &o, &mut quiet()).unwrap();
+        v.open_temporarily(&id, &mut quiet()).unwrap();
+        std::fs::remove_file(&b.root).unwrap();
+        assert!(v.look_for(&id, &never, &mut quiet()).is_err());
+        assert!(v.release(&id, &mut quiet()).is_err() || v.items().is_empty());
+        if !v.items().is_empty() {
+            v.forget(&id).unwrap();
+        }
+        assert!(v.items().is_empty());
+        assert_eq!(v.import_recovery().unwrap(), 0, "its recovery copy is gone too");
+    }
+}
+
+/// An item that is hidden cannot have been moved in File Explorer, but one
+/// that was open for now can.
+#[test]
+fn a_hidden_item_moved_while_it_was_open_is_found() {
+    let never = AtomicBool::new(false);
+    let (sb, env) = sandbox("missinghidden");
+    let work = sb.path().join("work");
+    let a = Fixture::file(&work, "Plan.txt", b"plan");
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v.protect(&a.root, &opts(Mode::Hide), &mut quiet()).unwrap();
+    v.open_temporarily(&id, &mut quiet()).unwrap();
+    let place = work.join("Plan 2032.txt");
+    std::fs::rename(&a.root, &place).unwrap();
+    assert!(v.relock(&id, &mut quiet()).is_err());
+    let found = v.look_for(&id, &never, &mut quiet()).unwrap();
+    v.found_at(&id, &found).unwrap();
+    v.relock(&id, &mut quiet()).unwrap();
+    assert!(!place.exists());
+    v.release(&id, &mut quiet()).unwrap();
+    assert_eq!(std::fs::read(&place).unwrap(), b"plan");
+}
+
+/// Once the password is changed, nothing in the data folder opens with the
+/// old one, not even when the newest list is damaged.
+#[test]
+fn no_backup_opens_with_the_old_password_after_a_change() {
+    let (sb, env) = sandbox("pwbackups");
+    let a = Fixture::file(&sb.path().join("work"), "a.txt", b"a");
+    let mut v = Vault::create(env.clone(), PW).unwrap();
+    let id = v.protect(&a.root, &opts(Mode::Lock), &mut quiet()).unwrap();
+    v.set_group(&id, "One").unwrap();
+    v.set_group(&id, "Two").unwrap();
+    let new = "another long password";
+    v.change_password(PW, new).unwrap();
+    drop(v);
+    assert!(Vault::open(env.clone(), PW).is_err());
+    let map = env.data_dir.join(store::MAP_FILE);
+    let good = std::fs::read(&map).unwrap();
+    std::fs::write(&map, b"garbage").unwrap();
+    assert!(Vault::open(env.clone(), PW).is_err());
+    std::fs::write(&map, good).unwrap();
+    let mut v = Vault::open(env, new).unwrap();
+    assert_eq!(v.items()[0].group, "Two");
+    v.release(&id, &mut quiet()).unwrap();
+}

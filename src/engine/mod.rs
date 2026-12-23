@@ -30,6 +30,7 @@ use crate::model::{Extra, Item, KdfParams, Kind, Map, Mode, Saved, State};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+pub use store::read_patiently;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -349,6 +350,7 @@ macro_rules! step {
 
 // After `step!`, which it uses.
 pub mod change;
+pub mod missing;
 
 fn io_text(what: &str, e: std::io::Error) -> Error {
     Error::Io(format!("{what}: {e}"))
@@ -449,8 +451,18 @@ impl Vault {
         let mut wrong_password = false;
         let mut found: Option<(usize, usize, Map, [u8; 24])> = None;
         for (n, candidate) in candidates.iter().enumerate() {
-            let Ok(bytes) = std::fs::read(candidate) else {
-                continue;
+            let bytes = match store::read_patiently(candidate) {
+                Ok(b) => b,
+                // The list itself is fine but another program (a backup, a
+                // virus scanner) has it open: falling back to an older copy
+                // now would lose what was protected since.
+                Err(e) if n == 0 && store::is_held(&e) => {
+                    return Err(Error::Busy(
+                        "The list of protected items is being used by another program right now. Nothing was changed. Try again in a moment."
+                            .into(),
+                    ))
+                }
+                Err(_) => continue,
             };
             let Some(header) = crypto::Header::parse(crypto::MAGIC_MAP, &bytes) else {
                 continue;
@@ -515,7 +527,10 @@ impl Vault {
         let mut notes = vault.recover_locked();
         vault.notes.append(&mut notes);
         if vault.from_backup && !store::journal_exists(&vault.env.data_dir) {
-            // Items protected after that backup was written still have their recovery copies.
+            // Items locked, opened or changed after that backup was written
+            // are elsewhere by now: their recovery copies say where.
+            let _ = vault.update_from_copies();
+            // Items protected after it still have their recovery copies too.
             if let Ok(n) = vault.import_locked(&[]) {
                 if n > 0 {
                     vault.notes.push(format!(
@@ -556,12 +571,27 @@ impl Vault {
             return Err(Error::WrongPassword);
         }
         let keys = crypto::Keys::fresh(new, &self.env.kdf).map_err(Error::Io)?;
-        self.keys = keys;
-        self.save(self.items.clone())?;
-        // The old backups open with the old password: replace them.
+        // The old backups open with the old password. They go first: if the
+        // PC stopped between the two, the old password would open one of them
+        // and put it in the place of the newer list.
         let path = map_path(&self.env);
         for n in 1..=store::BACKUPS {
-            let _ = std::fs::remove_file(store::backup_path(&path, n));
+            let backup = store::backup_path(&path, n);
+            if let Err(e) = std::fs::remove_file(&backup) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(io_text(
+                        "The password was not changed: an old backup of the list could not be removed",
+                        e,
+                    ));
+                }
+            }
+        }
+        let old_keys = std::mem::replace(&mut self.keys, keys);
+        if let Err(e) = self.write_map(self.items.clone(), 0) {
+            // Still the old password, here as well as on the disk.
+            self.keys = old_keys;
+            let _ = std::fs::copy(&path, store::backup_path(&path, 1));
+            return Err(e);
         }
         let _ = std::fs::copy(&path, store::backup_path(&path, 1));
         let mut first_error = None;
@@ -859,6 +889,10 @@ impl Vault {
     // ----------------------------------------------------------------------------------
 
     fn save(&mut self, items: Vec<Item>) -> Result<()> {
+        self.write_map(items, store::BACKUPS)
+    }
+
+    fn write_map(&mut self, items: Vec<Item>, backups: u32) -> Result<()> {
         let map = Map {
             version: 1,
             created: self.created,
@@ -873,7 +907,7 @@ impl Vault {
         let path = map_path(&self.env);
         std::fs::create_dir_all(&self.env.data_dir)
             .map_err(|e| io_text("The data folder cannot be created", e))?;
-        store::rotate_backups(&path, store::BACKUPS)
+        store::rotate_backups(&path, backups)
             .map_err(|e| io_text("The map backup could not be written", e))?;
         store::write_atomic(&path, &sealed)
             .map_err(|e| io_text("The map could not be saved", e))?;
@@ -1871,6 +1905,50 @@ impl Vault {
     // ----------------------------------------------------------------------------------
     // Recovery copies
     // ----------------------------------------------------------------------------------
+
+    /// The map came from an older backup: entries whose own recovery copy
+    /// says something else are brought up to date from it (every operation
+    /// writes the copy before the map). Without this, an item that was opened
+    /// or locked again since would be looked for under its old random name.
+    fn update_from_copies(&mut self) -> Result<usize> {
+        let mut items = self.items.clone();
+        let mut changed = 0;
+        for (path, bytes) in recovery_copies(&self.env, &self.items) {
+            let Some(mut copy) = self
+                .keys
+                .open(crypto::MAGIC_RECOVERY, &bytes)
+                .ok()
+                .and_then(|p| serde_json::from_slice::<Item>(&p).ok())
+            else {
+                continue;
+            };
+            let here = safety::norm(&path.to_string_lossy());
+            let names_itself = copy.extra.recovery.as_deref().map(safety::norm) == Some(here.clone());
+            let Some(known) = items.iter_mut().find(|i| i.id == copy.id) else {
+                continue;
+            };
+            let same_place = known.extra.recovery.as_deref().map(safety::norm) == Some(here);
+            let own_copy_gone = known
+                .extra
+                .recovery
+                .as_deref()
+                .is_none_or(|r| !win::exists(Path::new(r)));
+            if !names_itself || !(same_place || own_copy_gone) {
+                continue;
+            }
+            copy.rule = copy
+                .rule
+                .filter(|r| self.rules.iter().any(|rule| &rule.id == r));
+            if *known != copy {
+                *known = copy;
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.save(items)?;
+        }
+        Ok(changed)
+    }
 
     /// Adds every recovery copy that opens with this map's keys or with one of
     /// `more` (keys derived from the same password under an older salt).

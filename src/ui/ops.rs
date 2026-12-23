@@ -91,6 +91,13 @@ pub enum Op {
     PanicRestore(Zeroizing<String>),
     Repair(Vec<String>),
     SetGroup(Vec<String>, String),
+    /// Searches the drive for a missing item that was renamed or moved. (1.4)
+    Find {
+        id: String,
+        cancel: Arc<AtomicBool>,
+    },
+    /// Takes missing items off the list. (1.4)
+    Forget(Vec<String>),
     Health,
     /// Looks for recovery copies of items the map does not know.
     ImportRecovery,
@@ -144,6 +151,8 @@ pub enum OpKind {
     PanicRestore,
     Repair,
     SetGroup,
+    Find,
+    Forget,
     Health,
     ImportRecovery,
     ChangePassword,
@@ -160,7 +169,9 @@ impl Op {
     /// The "stop" flag of an operation that can be stopped between items.
     pub fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
         match self {
-            Op::ChangeMode { cancel, .. } | Op::ChangeRuleMode { cancel, .. } => {
+            Op::ChangeMode { cancel, .. }
+            | Op::ChangeRuleMode { cancel, .. }
+            | Op::Find { cancel, .. } => {
                 Some(cancel.clone())
             }
             _ => None,
@@ -177,6 +188,8 @@ impl Op {
             Op::PanicRestore(_) => OpKind::PanicRestore,
             Op::Repair(_) => OpKind::Repair,
             Op::SetGroup(..) => OpKind::SetGroup,
+            Op::Find { .. } => OpKind::Find,
+            Op::Forget(_) => OpKind::Forget,
             Op::Health => OpKind::Health,
             Op::ImportRecovery => OpKind::ImportRecovery,
             Op::ChangePassword { .. } => OpKind::ChangePassword,
@@ -201,7 +214,8 @@ impl OpKind {
             OpKind::Release => "Unlocking permanently",
             OpKind::PanicRestore => "Restoring everything",
             OpKind::Repair => "Repairing",
-            OpKind::SetGroup => "Saving",
+            OpKind::SetGroup | OpKind::Forget => "Saving",
+            OpKind::Find => "Looking for the item",
             OpKind::Health => "Checking every item",
             OpKind::ImportRecovery => "Looking for recovery copies",
             OpKind::ChangePassword => "Changing the master password",
@@ -224,6 +238,8 @@ impl OpKind {
             OpKind::Release => "Unlock results",
             OpKind::PanicRestore => "Panic restore results",
             OpKind::Repair => "Repair results",
+            OpKind::Find => "Not found",
+            OpKind::Forget => "The list",
             OpKind::AddRule | OpKind::Rescan => "Pattern results",
             OpKind::RemoveRule => "Unlock results",
             OpKind::ChangeMode => "Change of protection",
@@ -252,6 +268,8 @@ impl OpKind {
             OpKind::PanicRestore => format!("{items} restored to where they were."),
             OpKind::Repair => format!("{items} repaired."),
             OpKind::SetGroup => "Group saved.".to_string(),
+            OpKind::Find => "Found. The list has its new place.".to_string(),
+            OpKind::Forget => format!("{items} taken off the list."),
             OpKind::Health => "Health check finished.".to_string(),
             OpKind::ImportRecovery => {
                 if n == 0 {
@@ -561,6 +579,28 @@ pub fn run(vault: &mut Vault, op: Op, progress: &mut dyn FnMut(Progress)) -> Out
                 });
             }
         }
+        Op::Find { id, cancel } => {
+            let name = name_of(vault, &id);
+            let result = vault
+                .look_for(&id, &cancel, progress)
+                .and_then(|place| vault.found_at(&id, &place));
+            out.lines.push(Line {
+                name,
+                result: result.map(|()| String::new()),
+                path: None,
+            });
+        }
+        Op::Forget(ids) => {
+            for id in &ids {
+                let name = name_of(vault, id);
+                let result = vault.forget(id);
+                out.lines.push(Line {
+                    name,
+                    result: result.map(|()| String::new()),
+                    path: None,
+                });
+            }
+        }
         Op::Health => {
             progress(Progress {
                 done: 0,
@@ -609,7 +649,7 @@ pub fn run(vault: &mut Vault, op: Op, progress: &mut dyn FnMut(Progress)) -> Out
         Op::Export { path, password, settings } => {
             match vault.export_list(&password, settings) {
                 Ok(bytes) => {
-                    if let Err(e) = std::fs::write(&path, bytes) {
+                    if let Err(e) = crate::engine::export::write(&path, &bytes) {
                         out.fatal = Some(Error::Io(format!("The file could not be written: {e}")));
                     }
                 }

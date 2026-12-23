@@ -54,6 +54,7 @@ pub const VIEWS: &[&str] = &[
     "selection",
     "protect",
     "prompt",
+    "missing",
     "health",
     "panic",
     "settings",
@@ -257,6 +258,23 @@ impl Core {
         note.unwrap_or(("Locked.".into(), false))
     }
 
+    /// VeilForge is closing for good, and with it the timers that would lock
+    /// open items again. Unless both are switched off, they are locked now.
+    fn lock_before_exit(&self) -> Option<(String, bool)> {
+        let settings = self.settings();
+        if !settings.relock_on_session_lock && settings.relock_idle_minutes == 0 {
+            return None;
+        }
+        let mut guard = self.lock_vault();
+        let vault = guard.as_mut()?;
+        let _ = vault.refresh();
+        if !has_open(vault) {
+            return None;
+        }
+        let (locked, failed) = relock_everything(vault);
+        relock_text(locked, failed, "before VeilForge closed")
+    }
+
     /// Windows was locked, is going to sleep, or the user is signing out.
     fn session_event(&self) -> Option<(String, bool)> {
         let settings = self.settings();
@@ -355,6 +373,13 @@ fn relock_text(locked: usize, failed: usize, why: &str) -> Option<(String, bool)
     }
 }
 
+/// Tells the user when something stays open although VeilForge is closing.
+fn report_exit(core: &Core, note: Option<(String, bool)>) {
+    if let (Some((text, true)), true) = (note, core.real) {
+        sys::message_box(core.settings().title(), &text);
+    }
+}
+
 /// Handles Windows events and the idle timers. Runs for the life of the process.
 fn controller(core: Arc<Core>, rx: Receiver<SysEvent>, tx: Sender<Msg>, ctx: egui::Context) {
     let notify = |text: String, error: bool| {
@@ -400,6 +425,7 @@ fn controller(core: Arc<Core>, rx: Receiver<SysEvent>, tx: Sender<Msg>, ctx: egu
                 // request. Give it a moment, then leave from here: wait for a
                 // running operation, remove the tray icon, exit.
                 std::thread::sleep(Duration::from_millis(1500));
+                report_exit(&core, core.lock_before_exit());
                 let guard = core.lock_vault();
                 *relax(core.sys.lock()) = None;
                 std::thread::sleep(Duration::from_millis(150));
@@ -630,7 +656,11 @@ fn write_inbox(dir: &Path, paths: &[PathBuf]) {
         .map(|p| format!("{}\n", p.to_string_lossy()))
         .collect();
     let name = format!("inbox-{}-{}.txt", std::process::id(), crate::util::now());
-    let _ = std::fs::write(dir.join(name), text);
+    // Under another name first: the window must not read half a list.
+    let half = dir.join(format!("{name}.part"));
+    if std::fs::write(&half, text).is_ok() {
+        let _ = std::fs::rename(&half, dir.join(name));
+    }
 }
 
 fn read_inbox(dir: &Path) -> Vec<PathBuf> {
@@ -944,6 +974,10 @@ impl App {
             return;
         }
         if let Screen::Main(main) = &mut self.screen {
+            if main.busy() || main.dialog.is_some() {
+                // Looking for new matches, for example: they wait (see `timers`).
+                return;
+            }
             let paths = std::mem::take(&mut self.sh.pending_add);
             main.offer_protect(ctx, &mut self.sh, paths);
         }
@@ -1042,6 +1076,7 @@ impl App {
         if self.last_inbox_check.elapsed() > Duration::from_secs(3) {
             self.check_inbox(ctx);
         }
+        self.offer_pending(ctx);
         if let Screen::Main(main) = &mut self.screen {
             // The `--open` helper changes the map too: look again every two
             // seconds while the window is in front.
@@ -1297,6 +1332,16 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !self.sh.demo {
+            // A large folder takes a moment: not on this thread, so that the
+            // closing window is not shown as "Not responding" meanwhile.
+            let core = self.sh.core.clone();
+            let work = std::thread::spawn(move || core.lock_before_exit());
+            while !work.is_finished() {
+                sys::pump_messages(20);
+            }
+            report_exit(&self.sh.core, work.join().unwrap_or(None));
+        }
         // Removes the tray icon and the hotkey.
         *relax(self.sh.core.sys.lock()) = None;
     }
@@ -1511,6 +1556,33 @@ mod tests {
         let mut vault = reopen(&sandbox);
         vault.release(&id, &mut |_| {}).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"dear diary");
+    }
+
+    /// "Exit" ends the timers, so it locks what is open, unless the user
+    /// switched automatic locking off.
+    #[test]
+    fn exiting_locks_open_items() {
+        let (sandbox, core, file, id) = core_with_an_open_item("exit", Settings::default());
+        let (text, error) = core.lock_before_exit().unwrap();
+        assert_eq!(
+            text,
+            "1 temporarily open item was locked again before VeilForge closed."
+        );
+        assert!(!error && !file.exists());
+        assert_eq!(core.lock_before_exit(), None);
+        let mut vault = reopen(&sandbox);
+        vault.release(&id, &mut |_| {}).unwrap();
+
+        let never = Settings {
+            relock_idle_minutes: 0,
+            relock_on_session_lock: false,
+            ..Default::default()
+        };
+        let (sandbox, core, file, id) = core_with_an_open_item("exitnever", never);
+        assert_eq!(core.lock_before_exit(), None);
+        assert!(file.exists());
+        drop(core);
+        reopen(&sandbox).release(&id, &mut |_| {}).unwrap();
     }
 
     #[test]

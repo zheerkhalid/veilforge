@@ -16,7 +16,7 @@ The window
   VeilForge.exe --demo               show invented data; nothing on this PC is read or changed
   VeilForge.exe --screenshot <png>   render the window (1280x800) to a PNG and exit
         [--view welcome|unlock|locked-open|main|notice|details|kurdish|selection|protect|
-                protect-mode|change-mode|patterns|pattern|prompt|health|panic|settings|
+                protect-mode|change-mode|patterns|pattern|prompt|missing|health|panic|settings|
                 settings-tools|settings-log|about|empty]
         [--light]
 
@@ -39,6 +39,9 @@ they read it from the first line of standard input instead. It is never an argum
                                      change a pattern's mode and every item it found
   VeilForge.exe --unlock <path>... --for-good
                                      unlock for good and put back exactly as it was
+  VeilForge.exe --found <old path> <new path>
+                                     a locked item was renamed or moved: this is where it is now
+  VeilForge.exe --forget <path>...   take items that are gone for good off the list
   VeilForge.exe --list               every protected item: mode, state, original path
   VeilForge.exe --status             how many items are locked, open, missing or changed
   VeilForge.exe --lock-all           lock every item that is open for now (no password needed

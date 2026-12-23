@@ -1007,6 +1007,7 @@ pub fn demo_screen(view: &str, sh: &mut Shared) -> Screen {
             return Screen::Unlock(Box::default());
         }
         "empty" => main = Main::new(Snapshot::default(), Some(DemoVault::empty(now))),
+        "missing" => main.selected = id_of(&main, "Old laptop backup"),
         "details" => main.selected = id_of(&main, "Side project"),
         // An item with a Kurdish name, in the list and in the details panel.
         "kurdish" => {

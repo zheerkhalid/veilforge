@@ -125,12 +125,37 @@ impl Settings {
     }
 
     pub fn load(dir: &Path) -> Settings {
-        let mut s: Settings = std::fs::read(dir.join("settings.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let path = dir.join("settings.json");
+        let mut s = match crate::engine::read_patiently(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                // Damaged, or edited by hand with a slip: keep a copy, and
+                // every setting in it that can still be read.
+                let _ = std::fs::write(dir.join("settings.json.damaged"), &bytes);
+                Settings::salvage(&bytes)
+            }),
+            Err(_) => Settings::default(),
+        };
         s.sanitize();
         s
+    }
+
+    /// The settings that are readable one by one; defaults for the rest.
+    fn salvage(bytes: &[u8]) -> Settings {
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let defaults = Settings::default();
+        let (Ok(serde_json::Value::Object(found)), Ok(mut good)) =
+            (serde_json::from_slice(bytes), serde_json::to_value(&defaults))
+        else {
+            return defaults;
+        };
+        for (key, value) in found {
+            let mut with = good.clone();
+            with[key.as_str()] = value;
+            if serde_json::from_value::<Settings>(with.clone()).is_ok() {
+                good = with;
+            }
+        }
+        serde_json::from_value(good).unwrap_or(defaults)
     }
 
     /// Writes the file atomically: a temporary file in the same folder is
@@ -141,7 +166,17 @@ impl Settings {
         let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         let target = dir.join("settings.json");
         let temp = dir.join(format!("settings.json.{}.tmp", std::process::id()));
-        std::fs::write(&temp, json).map_err(problem)?;
+        let written = std::fs::File::create(&temp).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(&json)?;
+            // On the disk before the rename: a power cut must not leave an
+            // empty file under the real name.
+            f.sync_all()
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&temp);
+            return Err(problem(e));
+        }
         std::fs::rename(&temp, &target).map_err(|e| {
             let _ = std::fs::remove_file(&temp);
             problem(e)
@@ -209,6 +244,21 @@ mod tests {
         assert!(loaded.confirm_unlock);
         std::fs::write(dir.join("settings.json"), "{{{").unwrap();
         assert_eq!(Settings::load(&dir), Settings::default());
+        assert_eq!(std::fs::read(dir.join("settings.json.damaged")).unwrap(), b"{{{");
+        // One unreadable value does not cost the others.
+        std::fs::write(
+            dir.join("settings.json"),
+            "\u{feff}{\"theme\":\"Blue\",\"auto_lock_minutes\":30,\"tray_icon\":\"yes\",\"hotkey\":\"Ctrl+Alt+V\"}",
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load(&dir),
+            Settings {
+                auto_lock_minutes: 30,
+                hotkey: "Ctrl+Alt+V".into(),
+                ..Default::default()
+            }
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

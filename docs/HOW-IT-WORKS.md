@@ -219,7 +219,8 @@ VeilForge itself at once:
   is still open. Locking never needs the master password.
 
 The automatic timers only run while VeilForge is running (in the tray is
-enough). An item that a program still has open cannot be locked; VeilForge
+enough). When you exit it, it locks open items first, unless both kinds of
+automatic locking are switched off. An item that a program still has open cannot be locked; VeilForge
 says so and leaves it open rather than forcing anything.
 
 Closing the window to the tray also locks VeilForge itself (the list), unless
@@ -297,8 +298,11 @@ power cut in the middle is finished or undone the next time the map is opened.
   when the entry itself denies everything, so a locked file or folder can be
   renamed or moved elsewhere on the same drive. It stays locked wherever it
   goes and nothing in it can be read, but VeilForge then reports it as
-  missing until it is moved back. Sending it to the Recycle Bin is such a move
-  too (this follows from the measurement; it was not tested separately). If
+  missing. **Look for it** (in the item's details) searches the same drive for
+  it by its creation time and its protection, which a move does not change, and
+  takes over the new place. Sending it to the Recycle Bin is such a move too
+  (this follows from the measurement; it was not tested separately): restore it
+  from there first. An item that is gone for good can be taken off the list. If
   that matters, use Hide: a hidden item sits inside the access-denied holding
   folder and cannot be reached at all.
 - **FAT / exFAT drives** have no permissions. Only Hide is offered there, with

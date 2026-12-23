@@ -184,3 +184,49 @@ fn change_mode_from_the_command_line() {
         assert_eq!(&std::fs::read(p).unwrap(), bytes);
     }
 }
+
+#[test]
+fn a_renamed_item_is_found_and_a_deleted_one_forgotten() {
+    let sb = SandboxGuard::new("cli-found");
+    let dir = sb.path().to_path_buf();
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (old, new, gone) = (
+        work.join("a.txt"),
+        work.join("renamed.txt"),
+        work.join("b.txt"),
+    );
+    std::fs::write(&old, b"alpha").unwrap();
+    std::fs::write(&gone, b"bravo").unwrap();
+    {
+        let mut v = Vault::create(env_in(&dir), PW).unwrap();
+        let lock = ProtectOptions {
+            mode: Mode::Lock,
+            ..Default::default()
+        };
+        v.protect(&old, &lock, &mut |_| {}).unwrap();
+        let id = v.protect(&gone, &lock, &mut |_| {}).unwrap();
+        v.open_temporarily(&id, &mut |_| {}).unwrap();
+    }
+    std::fs::rename(&old, &new).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let (old, new, gone) = (text(&old), text(&new), text(&gone));
+
+    assert_eq!(run(&dir, &["--found", &old], PW).0, 3, "needs two paths");
+    assert_eq!(run(&dir, &["--found", &old, &new], "wrong password").0, 1);
+    let (code, out) = run(&dir, &["--found", &old, &new], PW);
+    assert_eq!(code, 0, "{out}");
+    // It is there again, so it is not forgotten.
+    let (code, out) = run(&dir, &["--forget", &new], PW);
+    assert_ne!(code, 0, "{out}");
+    let (code, out) = run(&dir, &["--forget", &gone], PW);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        modes(&dir),
+        vec![("renamed.txt".to_string(), Mode::Lock, State::Locked)]
+    );
+    let (code, out) = run(&dir, &["--unlock", &new, "--for-good"], PW);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(std::fs::read(&new).unwrap(), b"alpha");
+}

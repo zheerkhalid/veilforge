@@ -48,6 +48,10 @@ pub enum Command {
         /// Lock items that are open for now first (otherwise they are skipped).
         lock_open: bool,
     },
+    /// A missing item was renamed or moved: (old path, where it is now). (1.4)
+    Found(PathBuf, PathBuf),
+    /// Take missing items off the list. (1.4)
+    Forget(Vec<PathBuf>),
     List,
     Status,
     /// Lock every temporarily open item again.
@@ -195,6 +199,24 @@ pub fn parse(args: &[String]) -> Option<Result<Parsed, String>> {
             return Some(Err("--unlock needs a file or folder.".into()));
         }
         Command::Release(paths)
+    } else if has("--found") {
+        match values_after(args, "--found").as_slice() {
+            [old, new] => Command::Found(PathBuf::from(old), PathBuf::from(new)),
+            _ => {
+                return Some(Err(
+                    "--found needs two paths: where the item was, and where it is now.".into(),
+                ))
+            }
+        }
+    } else if has("--forget") {
+        let paths: Vec<PathBuf> = values_after(args, "--forget")
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        if paths.is_empty() {
+            return Some(Err("--forget needs the path of a missing item.".into()));
+        }
+        Command::Forget(paths)
     } else if has("--list") {
         Command::List
     } else if has("--status") {
@@ -477,21 +499,44 @@ pub fn run_in(env: Env, parsed: Parsed, icon: egui::IconData) -> i32 {
                 }
             }
         },
+        Command::Found(old, new) => {
+            let new = std::path::absolute(&new).unwrap_or(new);
+            match find_by_path(&vault, &old) {
+                None => {
+                    failures += 1;
+                    not_found += 1;
+                    out(&format!("NOT FOUND {}: it is not in the list.", old.display()));
+                }
+                Some(id) => match vault.found_at(&id, &new) {
+                    Ok(()) => out(&format!("found    {}", new.display())),
+                    Err(e) => {
+                        failures += 1;
+                        out(&format!("FAILED   {}: {e}", new.display()));
+                    }
+                },
+            }
+        }
+        Command::Forget(paths) => {
+            for path in paths {
+                let Some(id) = find_by_path(&vault, &path) else {
+                    failures += 1;
+                    not_found += 1;
+                    out(&format!("NOT FOUND {}: it is not in the list.", path.display()));
+                    continue;
+                };
+                match vault.forget(&id) {
+                    Ok(()) => out(&format!("forgot   {}", path.display())),
+                    Err(e) => {
+                        failures += 1;
+                        out(&format!("FAILED   {}: {e}", path.display()));
+                    }
+                }
+            }
+        }
         Command::Release(paths) => {
             for path in paths {
                 let path = std::path::absolute(&path).unwrap_or(path);
-                let key = crate::engine::safety::norm(&path.to_string_lossy());
-                let found = vault
-                    .items()
-                    .iter()
-                    .find(|i| {
-                        crate::engine::safety::norm(&i.original) == key
-                            || i.standin
-                                .as_deref()
-                                .is_some_and(|s| crate::engine::safety::norm(s) == key)
-                    })
-                    .map(|i| i.id.clone());
-                let Some(id) = found else {
+                let Some(id) = find_by_path(&vault, &path) else {
                     failures += 1;
                     not_found += 1;
                     out(&format!("NOT FOUND {}: it is not in the list.", path.display()));
@@ -621,7 +666,7 @@ pub fn run_in(env: Env, parsed: Parsed, icon: egui::IconData) -> i32 {
                 .and_then(|b| serde_json::from_slice(&b).ok());
             // Sealed with the master password the list was just opened with.
             match vault.export_list(&password, settings).and_then(|bytes| {
-                std::fs::write(&path, bytes)
+                crate::engine::export::write(&path, &bytes)
                     .map_err(|e| Error::Io(format!("The file could not be written: {e}")))
             }) {
                 Ok(()) => out(&format!("exported {}", path.display())),
@@ -661,6 +706,18 @@ pub fn run_in(env: Env, parsed: Parsed, icon: egui::IconData) -> i32 {
     } else {
         EXIT_OK
     }
+}
+
+/// The item with this original path (or stand-in), whatever its state.
+fn find_by_path(vault: &Vault, path: &std::path::Path) -> Option<String> {
+    use crate::engine::safety::norm;
+    let path = std::path::absolute(path).unwrap_or(path.to_path_buf());
+    let key = norm(&path.to_string_lossy());
+    vault
+        .items()
+        .iter()
+        .find(|i| norm(&i.original) == key || i.standin.as_deref().is_some_and(|s| norm(s) == key))
+        .map(|i| i.id.clone())
 }
 
 #[cfg(test)]

@@ -22,6 +22,25 @@ pub fn backup_path(path: &Path, n: u32) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Whether a file could not be read only because something else has it open
+/// (or guards it) right now. That says nothing about its content.
+pub fn is_held(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33))
+}
+
+/// Reads a file, waiting up to two seconds for another program to let go of it.
+pub fn read_patiently(path: &Path) -> std::io::Result<Vec<u8>> {
+    let start = Instant::now();
+    loop {
+        match std::fs::read(path) {
+            Err(e) if is_held(&e) && start.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Shifts `.bak1` -> `.bak2` ... and copies the current file to `.bak1`.
 pub fn rotate_backups(path: &Path, keep: u32) -> std::io::Result<()> {
     if keep == 0 || !path.exists() {

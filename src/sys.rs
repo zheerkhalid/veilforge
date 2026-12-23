@@ -829,6 +829,40 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+/// Waits `ms` milliseconds and handles window messages of this thread
+/// meanwhile, so that a window it had is really removed and Windows never
+/// takes the program for a hanging one.
+pub fn pump_messages(ms: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MsgWaitForMultipleObjectsEx, PeekMessageW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms.into());
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        // SAFETY: handles only messages of the calling thread.
+        unsafe {
+            MsgWaitForMultipleObjectsEx(
+                None,
+                left.as_millis() as u32,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            let mut msg = MSG::default();
+            // A bound, so that a flood of messages cannot hold the caller here.
+            for _ in 0..1000 {
+                if !PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if left.is_zero() {
+            return;
+        }
+    }
+}
+
 /// Handle to the background message window.
 pub struct SysWindow {
     window: isize,

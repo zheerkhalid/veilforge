@@ -7,6 +7,7 @@ use super::main_view::{Filter, Main, SortCol};
 use super::ops::Op;
 use super::theme::{pal, regular, semibold, Icon, Palette};
 use super::widgets;
+use crate::engine::Vault;
 use crate::model::{Item, Kind, Mode, State};
 use crate::util::{fmt_date, fmt_datetime, human_size, thousands};
 use eframe::egui::{
@@ -80,10 +81,11 @@ pub fn relock_sentence(idle_minutes: u32, on_session_lock: bool) -> String {
         )),
     };
     let session = on_session_lock.then_some("when Windows locks, sleeps or you sign out");
+    let end = "when you exit VeilForge";
     match (idle, session) {
-        (Some(a), Some(b)) => format!("On its own {a}, and {b}. Or with \"Lock again\"."),
-        (Some(a), None) => format!("On its own {a}. Or with \"Lock again\"."),
-        (None, Some(b)) => format!("On its own {b}. Or with \"Lock again\"."),
+        (Some(a), Some(b)) => format!("On its own {a}, {b}, and {end}. Or with \"Lock again\"."),
+        (Some(a), None) => format!("On its own {a}, and {end}. Or with \"Lock again\"."),
+        (None, Some(b)) => format!("On its own {b}, and {end}. Or with \"Lock again\"."),
         (None, None) => {
             "Only when you choose \"Lock again\" or \"Lock all\": the automatic timers are switched off in Settings."
                 .to_string()
@@ -386,10 +388,51 @@ impl Main {
         match self.state_of(id) {
             State::Locked => self.start(ctx, sh, Op::OpenTemp(vec![id.to_string()])),
             State::Open => self.start(ctx, sh, Op::Relock(vec![id.to_string()])),
-            State::Missing | State::Tampered => {
-                self.start(ctx, sh, Op::Repair(vec![id.to_string()]))
+            State::Tampered => self.start(ctx, sh, Op::Repair(vec![id.to_string()])),
+            // Nothing VeilForge can do alone: the details say what the user can.
+            State::Missing => {
+                self.selected = Some(id.to_string());
+                self.group_edit = None;
             }
         }
+    }
+
+    /// A missing item was renamed or moved: look for it on its drive.
+    fn find_missing(&mut self, ctx: &egui::Context, sh: &mut Shared, id: &str) {
+        self.start(
+            ctx,
+            sh,
+            Op::Find {
+                id: id.to_string(),
+                cancel: Default::default(),
+            },
+        );
+    }
+
+    /// "Take off the list", after saying what that means for this item.
+    pub(super) fn ask_forget(&mut self, id: &str) {
+        let Some(item) = self.snap.item(id) else {
+            return;
+        };
+        let mut text = format!(
+            "VeilForge forgets \"{}\" and how it was protected. No file is deleted or changed. Do this only when the item is really gone.",
+            item.name
+        );
+        if !std::path::Path::new(&item.volume).exists() {
+            text.push_str(&format!(
+                "\n\nIts drive ({}) is not connected right now. Connect it first: the item is probably still there.",
+                item.volume
+            ));
+        } else if item.uses_acl() && item.open_since.is_none() {
+            text.push_str("\n\nIf it was only renamed or moved, it is still locked where it is now, and nothing could unlock it any more after this. Use \"Look for it\" first. If it is in the Recycle Bin, restore it first.");
+        }
+        self.dialog = Some(Dialog::Confirm {
+            title: "Take it off the list?".into(),
+            text,
+            button: "Take off the list".into(),
+            danger: true,
+            action: ConfirmAction::Forget(item.id.clone()),
+        });
     }
 
     // ----------------------------------------------------------------------------------
@@ -722,7 +765,8 @@ impl Main {
                             let (icon, tip) = match state {
                                 State::Locked => (Icon::UNLOCK, "Unlock temporarily"),
                                 State::Open => (Icon::LOCK, "Lock again"),
-                                State::Missing | State::Tampered => (Icon::REPAIR, "Repair"),
+                                State::Tampered => (Icon::REPAIR, "Repair"),
+                                State::Missing => (Icon::HELP, "What can be done about it"),
                             };
                             let act = Rect::from_center_size(
                                 pos2(rect.right() - 26.0, rect.center().y),
@@ -772,11 +816,14 @@ impl Main {
                                         (2, "Unlock permanently…"),
                                         (5, "Show details"),
                                     ],
-                                    State::Missing => &[
-                                        (3, "Repair"),
-                                        (2, "Unlock permanently…"),
+                                    State::Missing if Vault::can_be_found(item) => &[
+                                        (8, "Look for it"),
+                                        (9, "Take off the list…"),
                                         (5, "Show details"),
                                     ],
+                                    State::Missing => {
+                                        &[(9, "Take off the list…"), (5, "Show details")]
+                                    }
                                 };
                                 for (code, label) in entries {
                                     if ui.button(*label).clicked() {
@@ -818,6 +865,8 @@ impl Main {
                     self.ask_change_mode(sh, ids);
                 }
                 7 => self.reveal_item(&ctx, sh, &id),
+                8 => self.find_missing(&ctx, sh, &id),
+                9 => self.ask_forget(&id),
                 _ => {
                     self.selected = Some(id);
                     self.group_edit = None;
@@ -1281,7 +1330,22 @@ impl Main {
                         action = 2;
                     }
                 }
-                State::Missing | State::Tampered => {
+                State::Missing => {
+                    if Vault::can_be_found(&item)
+                        && widgets::primary_button(ui, &Icon::SEARCH.with("Look for it"), true)
+                            .on_hover_text("It was renamed or moved: search its drive for it")
+                            .clicked()
+                    {
+                        action = 7;
+                    }
+                    if widgets::ghost_button(ui, "Take off the list…")
+                        .on_hover_text("It is gone for good: forget it")
+                        .clicked()
+                    {
+                        action = 8;
+                    }
+                }
+                State::Tampered => {
                     if widgets::primary_button(ui, &Icon::REPAIR.with("Repair"), true)
                         .on_hover_text("Put the recorded protection back")
                         .clicked()
@@ -1309,8 +1373,9 @@ impl Main {
                     action = 6;
                 }
             }
-            if widgets::ghost_button(ui, "Unlock permanently")
-                .on_hover_text("Stop protecting it and restore everything exactly as it was")
+            if state != State::Missing
+                && widgets::ghost_button(ui, "Unlock permanently")
+                    .on_hover_text("Stop protecting it and restore everything exactly as it was")
                 .clicked()
             {
                 action = 4;
@@ -1337,7 +1402,11 @@ impl Main {
                         ui,
                         Icon::WARNING,
                         p.danger,
-                        "The item is not where VeilForge left it. The Health check page says more.",
+                        if !Vault::can_be_found(&item) {
+                            "The item is not in the holding folder any more. If its drive is not connected, connect it. If it is gone for good, take it off the list."
+                        } else {
+                            "The item is not where VeilForge left it. If it was renamed or moved on the same drive, VeilForge can look for it. If it is in the Recycle Bin, restore it. If it is gone for good, take it off the list."
+                        },
                     ),
                     _ => {}
                 }
@@ -1465,6 +1534,8 @@ impl Main {
             4 => self.ask_release(&ctx, sh, vec![item.id]),
             5 => self.reveal_item(&ctx, sh, &item.id),
             6 => self.ask_change_mode(sh, vec![item.id]),
+            7 => self.find_missing(&ctx, sh, &item.id),
+            8 => self.ask_forget(&item.id),
             _ => {}
         }
     }
@@ -1506,7 +1577,7 @@ mod tests {
     fn relock_sentences_follow_the_settings() {
         assert_eq!(
             relock_sentence(15, true),
-            "On its own after 15 minutes without keyboard or mouse activity, and when Windows locks, sleeps or you sign out. Or with \"Lock again\"."
+            "On its own after 15 minutes without keyboard or mouse activity, when Windows locks, sleeps or you sign out, and when you exit VeilForge. Or with \"Lock again\"."
         );
         assert!(relock_sentence(60, false).starts_with("On its own after 1 hour without"));
         assert!(relock_sentence(0, true).starts_with("On its own when Windows locks"));
@@ -1521,7 +1592,7 @@ mod tests {
     use super::super::app::Msg;
     use super::super::ops::{OpKind, Snapshot};
     use crate::engine::cleanup::SandboxGuard;
-    use crate::engine::{Env, Vault};
+    use crate::engine::Env;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::Receiver;
     use std::time::Duration;
@@ -1564,6 +1635,7 @@ mod tests {
                 let op = match action {
                     ConfirmAction::Release(ids) => Op::Release(ids),
                     ConfirmAction::OpenTemp(ids) => Op::OpenTemp(ids),
+                    ConfirmAction::Forget(id) => Op::Forget(vec![id]),
                     ConfirmAction::OpenTempAndReveal(id) => {
                         main.pending_reveal = Some(id.clone());
                         Op::OpenTemp(vec![id])

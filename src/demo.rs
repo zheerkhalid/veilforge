@@ -139,7 +139,7 @@ const SPECS: &[Spec] = &[
     Spec {
         path: "D:\\Backups\\Old laptop backup",
         kind: Kind::Folder,
-        mode: Mode::Hide,
+        mode: Mode::Lock,
         ask_hidden: false,
         scrambled: false,
         group: "",
@@ -463,7 +463,7 @@ impl DemoVault {
                         true,
                     ),
                     State::Missing => (
-                        "It is not in the holding folder any more. Someone may have moved or deleted it with another tool.".to_string(),
+                        "The item is no longer at its place. It was renamed, moved or deleted.".to_string(),
                         false,
                     ),
                 };
@@ -699,6 +699,19 @@ impl DemoVault {
                     if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
                         it.group = group.trim().to_string();
                     }
+                    out.lines.push(Line::ok(name, ""));
+                }
+            }
+            Op::Find { id, .. } => {
+                let name = self.name(&id);
+                self.states.insert(id, State::Locked);
+                out.lines.push(Line::ok(name, ""));
+            }
+            Op::Forget(ids) => {
+                for id in ids {
+                    let name = self.name(&id);
+                    self.items.retain(|i| i.id != id);
+                    self.states.remove(&id);
                     out.lines.push(Line::ok(name, ""));
                 }
             }

@@ -22,7 +22,7 @@ Set a master password, add files and folders to the list, and they are hidden an
   <img alt="No driver" src="https://img.shields.io/badge/kernel%20driver-none-10C98F?style=flat-square" />
   <img alt="Not encryption" src="https://img.shields.io/badge/files-never%20encrypted%20or%20rewritten-475569?style=flat-square" />
   <img alt="Setup and portable" src="https://img.shields.io/badge/setup%20%2B%20portable-no%20runtimes-10C98F?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-183%20passing-10C98F?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-192%20passing-10C98F?style=flat-square" />
   <img alt="Made by Zheer Khalid" src="https://img.shields.io/badge/made%20by-Zheer%20Khalid-FF5A4E?style=flat-square" />
 </p>
 
@@ -88,6 +88,7 @@ The usual way is the first one, and it is what the Protect dialog picks unless y
 ### 🔑 One master password
 - Strength meter when you set it
 - VeilForge locks itself after a while, when its window is closed, and when you ask
+- Items that are open for now are locked again on their own, also when you exit VeilForge
 - **A hotkey that locks everything at once**, also as `VeilForge.exe --lock-now`
 - Growing delay after wrong passwords, and a **wrong-password log** that tells you if someone tried while you were away
 - Changing the master password asks for the current one
@@ -110,6 +111,7 @@ The usual way is the first one, and it is what the Protect dialog picks unless y
 
 ### 🩺 Health check and panic restore
 - Checks that every protected item is where it should be, and repairs what it can
+- **Finds locked items that were renamed or moved**, and takes items that are gone for good off the list
 - **Panic restore:** give the master password and everything is put back, also as `VeilForge.exe --restore-all`
 - The uninstaller offers to restore everything first, and **removing VeilForge needs the master password**
 - Refuses to protect Windows, Program Files, your whole user profile and drive roots
@@ -174,6 +176,8 @@ Get it from the [**latest release**](https://github.com/zheerkhalid/veilforge/re
 **There is no password recovery.** Without the master password VeilForge cannot tell which hidden item is which. Print the emergency sheet, and unlock everything before you reinstall Windows or move a drive to another PC.
 
 > [!NOTE]
+> **Version 1.4** finds locked items that were renamed or moved, lets you take lost ones off the list, locks open items when you exit, and closes several ways in which a crash or a damaged file could cost you settings or the newest list entries. See the [changelog](CHANGELOG.md).
+>
 > **Version 1.3** lets you change how items are protected without taking them off the list, adds Ctrl/Shift selection and "Open in File Explorer", and stops opening File Explorer by itself after unlocking. See the [changelog](CHANGELOG.md).
 >
 > **Version 1.2** adds Read only, Block programs and Invisible, patterns, clearing traces, a full command line, export and import, and a password for uninstalling. See the [changelog](CHANGELOG.md). Items protected with 1.0 and 1.1 stay protected and open as before.
@@ -192,6 +196,8 @@ Every command that needs it asks for the master password in a small password win
 | `VeilForge.exe --change-mode --all \| --group <name> \| --from-mode <mode> --mode <mode>` | The same for everything, a group or every item in one mode (combine to narrow it down). Items open for now are skipped unless you add `--lock-open` |
 | `VeilForge.exe --change-mode --pattern <folder> --mode <mode>` | Change a pattern's mode and every item it found |
 | `VeilForge.exe --unlock <path> --for-good` | Unlock and put back as it was, and take it off the list |
+| `VeilForge.exe --found <old path> <new path>` | A locked item was renamed or moved: this is where it is now |
+| `VeilForge.exe --forget <path>...` | Take items that are gone for good off the list (refused while they are still there) |
 | `VeilForge.exe --list` | Show what is protected: mode, state, place |
 | `VeilForge.exe --status` | How many items, how many open, problems found |
 | `VeilForge.exe --lock-all` | Lock every item that is open for now. With VeilForge running, it does this without a password; otherwise it asks for it |
@@ -208,7 +214,7 @@ Exit codes: `0` done, `1` cancelled or wrong password, `2` partly done (some ite
 - **Administrators** and anyone who knows how to reset a file's permissions.
 - **Another operating system** started on the same PC, or the drive connected to another computer.
 - **Disk tools** that read the drive directly can still read the contents; the files are not encrypted. A hidden item's original name is not on the disk in the clear, but its contents are.
-- **A locked (not hidden) item can still be renamed or moved** to another folder on the same drive. It stays unreadable, and VeilForge reports it as missing. Use Hide where that matters.
+- **A locked (not hidden) item can still be renamed or moved** to another folder on the same drive. It stays unreadable, and VeilForge reports it as missing until you let it look for the item. Use Hide where that matters.
 - **Traces elsewhere:** "Clear traces" removes recent items, recent documents, typed paths and Run box entries. Backups, the thumbnail cache, other programs' own history and the file system's change journal may still mention a name.
 - **The holding folder can be seen** by someone who turns on "show protected operating system files": one entry `$Store` at the top of a drive with hidden items (`VeilForge.sys` if it was made by an older version). It cannot be opened, and its name does not say what is in it or which program made it, but that it exists is visible.
 - **Block programs** stops programs and libraries, not scripts: a `.bat` or `.ps1` file is read by an interpreter that lives elsewhere.

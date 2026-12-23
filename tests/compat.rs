@@ -210,3 +210,44 @@ fn a_live_1_0_0_state_is_taken_over_and_restored() {
     println!("COMPAT_RESTORED={:?}", report.restored);
     assert!(veilforge::engine::cleanup::force_remove(&dir));
 }
+
+/// `tests/fixtures/v1.3.2/`: a map and an exported list written by the 1.3.2
+/// code (all six modes, an open item, a pattern with a match).
+#[test]
+fn a_map_and_an_export_written_by_1_3_2_open_unchanged() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.3.2");
+    let sandbox = SandboxGuard::new("compat132");
+    let env = Env::sandbox(sandbox.path());
+    std::fs::create_dir_all(&env.data_dir).unwrap();
+    let written = std::fs::read(from.join("map.vfm")).unwrap();
+    std::fs::write(env.data_dir.join("map.vfm"), &written).unwrap();
+    assert_eq!(
+        Vault::open(env.clone(), "not the password").err(),
+        Some(Error::WrongPassword)
+    );
+    let vault = Vault::open(env.clone(), PW).unwrap();
+    assert!(!vault.opened_from_backup() && vault.open_notes().is_empty());
+    let mode = |name: &str| vault.items().iter().find(|i| i.name == name).unwrap().mode;
+    assert_eq!(vault.items().len(), 8);
+    assert_eq!(mode("Family papers"), Mode::Hide);
+    assert_eq!(mode("Locked letter.txt"), Mode::Lock);
+    assert_eq!(mode("Diary.txt"), Mode::Ask);
+    assert_eq!(mode("Contract.pdf"), Mode::ReadOnly);
+    assert_eq!(mode("Tools.bin"), Mode::NoRun);
+    assert_eq!(mode("Cache.dat"), Mode::Invisible);
+    assert_eq!(vault.rules().len(), 1);
+    assert_eq!(vault.rules()[0].patterns, vec!["*.tif".to_string()]);
+    assert_eq!(vault.rule_items(&vault.rules()[0].id), 1);
+    let open = vault.items().iter().find(|i| i.name == "Open now.txt").unwrap();
+    assert!(open.open_since.is_some());
+    assert_eq!(std::fs::read(env.data_dir.join("map.vfm")).unwrap(), written);
+
+    let file = std::fs::read(from.join("list.vfexport")).unwrap();
+    assert_eq!(
+        veilforge::engine::export::read(&file, "not it").err(),
+        Some(Error::WrongPassword)
+    );
+    let export = veilforge::engine::export::read(&file, PW).unwrap();
+    assert_eq!((export.items.len(), export.rules.len()), (8, 1));
+    assert_eq!(export.items.as_slice(), vault.items());
+}

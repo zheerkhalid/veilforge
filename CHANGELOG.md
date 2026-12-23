@@ -3,6 +3,26 @@
 What changed in each version of VeilForge, in plain words.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-23
+
+Everything protected with earlier versions stays protected and opens as before.
+
+### Added
+
+- **Look for a missing item.** A locked item can be renamed or moved on its drive, and VeilForge then lost track of it: it was "missing" for good, and nothing could unlock it any more. Its details, its right-click menu and the Health check now offer "Look for it": VeilForge searches the drive, recognises the item by its creation time and its protection, and carries on with it at its new place. On the command line: `--found <old path> <new path>`.
+- **Take an item off the list.** An item that was deleted for good stayed in the list forever, and "Panic restore" and the uninstaller could never report success because of it. "Take off the list…" forgets it, after saying what that means. It is refused while the item is still there. On the command line: `--forget <path>`.
+
+### Fixed
+
+- **Exiting VeilForge left items open.** Items unlocked "for now" are locked again by timers, and those ended with the program, so after "Exit" they stayed open until VeilForge was started again. They are now locked before it closes (unless you switched both kinds of automatic locking off).
+- **An older list could be used although the newest was fine.** When another program (a backup or a virus scanner) had the list open at the moment you unlocked VeilForge, an older backup was used instead, and what you had protected since was not in it. VeilForge now waits, and says so if the list stays blocked.
+- **After a damaged list was replaced by its backup, some items were reported missing** although they were safely hidden: their place in the holding folder had changed since the backup. The recovery copy kept with each item now corrects this.
+- **A failed change of the master password** (for example because the disk was full) could still switch this window to the new password while the list on the disk kept the old one. Now either everything changes or nothing does, and older backups that the old password could open are removed first.
+- **Files chosen with "Lock with VeilForge" were dropped** when VeilForge was still busy after unlocking, for example looking for new pattern matches. They now wait for their turn.
+- **One damaged value in the settings file reset every setting.** What is still readable is kept now, and a copy of the damaged file is saved beside it.
+- An export is written completely before it replaces an older file of the same name, and settings survive a power cut.
+- The small password window could stay on the screen as "Not responding" while a program opened from it was in use.
+
 ## [1.3.2] - 2026-12-19
 
 Everything protected with earlier versions stays protected and opens as before.

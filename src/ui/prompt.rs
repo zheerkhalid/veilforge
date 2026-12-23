@@ -328,6 +328,9 @@ pub fn run(spec: PromptSpec, icon: egui::IconData, submit: Submit) -> bool {
             }))
         }),
     );
+    // The window goes away when its last messages are handled; without this it
+    // would stay on the screen, dead, for as long as the caller works.
+    crate::sys::pump_messages(100);
     ok.load(Ordering::SeqCst)
 }
 
